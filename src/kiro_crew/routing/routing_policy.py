@@ -15,6 +15,19 @@ Priority order (highest first):
   4. kiro available + complexity > kiro_threshold → kiro-cli
   5. complexity > medium_threshold → minimax-m3 if available, else gemma
   6. default → cheapest available
+
+Context-aware promotion (session_history):
+  When ``session_history`` is provided (a list of prior routing decisions or
+  labels in the current session), a short/ambiguous current prompt is promoted
+  to ``not_cheap`` if the recent conversation is predominantly complex. This
+  handles follow-ups like "ok, pode corrigir" or "onde estão esses templates?"
+  that look cheap in isolation but are continuations of a complex task.
+
+  Promotion rule:
+    If the current prompt is short (< _CONTEXT_SHORT_TOKENS tokens) AND its
+    raw complexity score is below the promotion ceiling
+    (_CONTEXT_PROMOTE_CEILING) AND the last _CONTEXT_WINDOW prior turns were
+    ALL classified as not_cheap → promote complexity to _CONTEXT_PROMOTE_TO.
 """
 from __future__ import annotations
 
@@ -42,18 +55,31 @@ _MODEL_GEMMA = "litellm/gemma-4-31b"
 # Default preference order for opencode models (strongest → cheapest)
 _OPENCODE_MODEL_PREFERENCE = [_MODEL_MINIMAX, _MODEL_GEMMA]
 
+# ── Context-aware session promotion ─────────────────────────────────────────
+# A short follow-up in an ongoing complex conversation is promoted to not_cheap.
+#
+# _CONTEXT_WINDOW:          how many prior turns must all be not_cheap
+# _CONTEXT_SHORT_TOKENS:    threshold for "this prompt is short/ambiguous"
+# _CONTEXT_PROMOTE_CEILING: only promote when current raw complexity is below this
+# _CONTEXT_PROMOTE_TO:      promoted complexity value (just above kiro_threshold)
+_CONTEXT_WINDOW: int = 3
+_CONTEXT_SHORT_TOKENS: int = 15
+_CONTEXT_PROMOTE_CEILING: float = 0.40   # don't promote if already medium+
+_CONTEXT_PROMOTE_TO: float = 0.60        # above default kiro_threshold (0.55)
+
 
 @dataclass
 class RoutingDecision:
     """The output of the routing policy.
 
     Fields:
-      backend        — ACP backend string
-      model          — model identifier to pass in session/prompt
-      reason         — human-readable explanation for logging/debugging
-      complexity     — the complexity score that drove the decision
-      task_type      — the classified task type (from RouterResult)
-      available_used — subset of available_models actually considered
+      backend          — ACP backend string
+      model            — model identifier to pass in session/prompt
+      reason           — human-readable explanation for logging/debugging
+      complexity       — the complexity score that drove the decision
+      task_type        — the classified task type (from RouterResult)
+      available_used   — subset of available_models actually considered
+      context_promoted — True when complexity was raised due to session history
     """
     backend: str
     model: str
@@ -61,6 +87,43 @@ class RoutingDecision:
     complexity: float
     task_type: str
     available_used: list[str] | None = None
+    context_promoted: bool = False
+
+
+def _should_promote_from_context(
+    prompt: str,
+    raw_complexity: float,
+    session_history: list[str] | None,
+) -> bool:
+    """Return True if this prompt should be promoted to not_cheap based on
+    session history.
+
+    A prompt qualifies when ALL of:
+      - session_history has at least _CONTEXT_WINDOW entries
+      - all of the last _CONTEXT_WINDOW entries are "not_cheap"
+      - the current prompt is short (token count < _CONTEXT_SHORT_TOKENS)
+      - raw_complexity < _CONTEXT_PROMOTE_CEILING (not already medium+)
+
+    ``session_history`` is a list of label strings, newest last, e.g.:
+      ["not_cheap", "not_cheap", "cheap"]   ← last entry is most recent prior turn
+
+    Labels accepted: "not_cheap", "cheap", "strong", "medium" (3-class).
+    Any label that is not "cheap" is treated as not_cheap for this check.
+    """
+    if not session_history or len(session_history) < _CONTEXT_WINDOW:
+        return False
+
+    recent = session_history[-_CONTEXT_WINDOW:]
+    all_complex = all(label != "cheap" for label in recent)
+    if not all_complex:
+        return False
+
+    # Rough token count: split on whitespace
+    token_count = len(prompt.split())
+    if token_count >= _CONTEXT_SHORT_TOKENS:
+        return False
+
+    return raw_complexity < _CONTEXT_PROMOTE_CEILING
 
 
 def make_routing_decision(
@@ -70,6 +133,8 @@ def make_routing_decision(
     kiro_available: bool = True,
     available_models: list[str] | None = None,  # model_names from /api/models
     calibration: "CalibrationStore | None" = None,
+    session_history: list[str] | None = None,   # prior turn labels in this session
+    prompt: str = "",                            # raw prompt text for context promotion
 ) -> RoutingDecision:
     """Translate a RouterResult into a concrete (backend, model) decision.
 
@@ -79,6 +144,14 @@ def make_routing_decision(
     If kiro_available is False, kiro-cli backend is never selected.
     If a preferred model is not in available_models, falls back to the next
     cheapest available model rather than erroring.
+
+    ``session_history`` is a list of prior turn routing labels (newest last),
+    e.g. ["not_cheap", "not_cheap", "not_cheap"]. When provided, short/ambiguous
+    follow-ups in a complex session are promoted to not_cheap so they don't
+    accidentally go to a cheap model mid-task.
+
+    ``prompt`` is the raw input text; used only for context promotion (token
+    count). Unused when session_history is None.
     """
     thresholds = calibration.thresholds() if calibration else _DEFAULT_THRESHOLDS
     kiro_t: float = thresholds.get("kiro_threshold", _DEFAULT_THRESHOLDS["kiro_threshold"])
@@ -86,6 +159,17 @@ def make_routing_decision(
 
     c = result.complexity
     prompt_task = result.task_type
+
+    # ── Context-aware promotion ──────────────────────────────────────────────
+    # Promote a short ambiguous follow-up in an ongoing complex conversation.
+    context_promoted = False
+    if (
+        task_type == "chat"       # only for interactive chat, not background/subagent
+        and not safe_only         # safe_only already restricts to opencode
+        and _should_promote_from_context(prompt, c, session_history)
+    ):
+        c = _CONTEXT_PROMOTE_TO
+        context_promoted = True
 
     # Build an ordered list of opencode models we can actually use
     if available_models is not None:
@@ -110,6 +194,7 @@ def make_routing_decision(
             model=model,
             reason=f"best_opencode{reason_suffix}, complexity={c:.3f}",
             complexity=c, task_type=prompt_task, available_used=opencode_models,
+            context_promoted=context_promoted,
         )
 
     def cheap_opencode(reason_suffix: str = "") -> RoutingDecision:
@@ -119,6 +204,7 @@ def make_routing_decision(
             model=model,
             reason=f"cheap_opencode{reason_suffix}, complexity={c:.3f}",
             complexity=c, task_type=prompt_task, available_used=opencode_models,
+            context_promoted=context_promoted,
         )
 
     def medium_opencode(reason_suffix: str = "") -> RoutingDecision:
@@ -131,6 +217,7 @@ def make_routing_decision(
                     model=pref,
                     reason=f"medium_opencode{reason_suffix}, complexity={c:.3f}",
                     complexity=c, task_type=prompt_task, available_used=opencode_models,
+                    context_promoted=context_promoted,
                 )
         return best_opencode(reason_suffix)
 
@@ -152,6 +239,7 @@ def make_routing_decision(
                 model=_MODEL_KIRO,
                 reason=f"strong_task_type={prompt_task}",
                 complexity=c, task_type=prompt_task,
+                context_promoted=context_promoted,
             )
         # kiro not available → use best opencode model
         return best_opencode(f"_strong_task={prompt_task}_kiro_unavailable")
@@ -163,6 +251,7 @@ def make_routing_decision(
             model=_MODEL_KIRO,
             reason=f"complexity={c:.3f}>{kiro_t}",
             complexity=c, task_type=prompt_task,
+            context_promoted=context_promoted,
         )
 
     # ── 5. Weak task + low complexity → always cheap ───────────────────────
