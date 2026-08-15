@@ -62,6 +62,7 @@ from kiro_crew.acp.session_handle import (
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
+    ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_INTERNAL_SANDBOX,
     ACP_CLIENT_CAPABILITIES,
     KAS_AUTH_CALLBACK_ERROR_CODE,
@@ -242,6 +243,8 @@ PROTOCOL_VERSION = "2025-08-22"
 # date string with "expected number, received string", so the two backends must
 # be sent different types. 1 is what the ACP SDK and KAS's own TUI send.
 PROTOCOL_VERSION_KAS = 1
+# opencode uses protocolVersion: 1 (numeric) from @agentclientprotocol/sdk.
+PROTOCOL_VERSION_OPENCODE = 1
 
 
 def _drop_key_part(value: object) -> str:
@@ -738,6 +741,15 @@ class AcpRuntime:
             # (_meta.kiro.customAgents), not from a CLI flag.
             return build_kas_argv(node, script)
 
+        if self._acp_backend == ACP_BACKEND_OPENCODE:
+            # opencode speaks ACP natively via `opencode acp` over stdio.
+            # The binary is resolved from KIROCREW_KIRO_BIN (the .cmd launcher).
+            kiro_bin = await _resolve_kiro_bin_for_spawn()
+            if not kiro_bin:
+                raise AcpRuntimeError("opencode launcher not found (set KIROCREW_KIRO_BIN)")
+            # opencode's ACP mode is invoked with just 'acp' subcommand.
+            return [kiro_bin, "acp"]
+
         kiro_bin = await _resolve_kiro_bin_for_spawn()
         if not kiro_bin:
             raise AcpRuntimeError(f"{KIRO_CLI_BIN} not found in PATH")
@@ -841,7 +853,7 @@ class AcpRuntime:
                 strip_kiro_cli_api_key,
             )
 
-            if self._acp_backend != ACP_BACKEND_KAS:
+            if self._acp_backend not in (ACP_BACKEND_KAS, ACP_BACKEND_OPENCODE):
                 inject_kiro_cli_api_key(env)
             else:
                 strip_kiro_cli_api_key(env)
@@ -934,6 +946,8 @@ class AcpRuntime:
                     "protocolVersion": (
                         PROTOCOL_VERSION_KAS
                         if self._acp_backend == ACP_BACKEND_KAS
+                        else PROTOCOL_VERSION_OPENCODE
+                        if self._acp_backend == ACP_BACKEND_OPENCODE
                         else PROTOCOL_VERSION
                     ),
                     "clientCapabilities": (
@@ -1593,6 +1607,9 @@ class AcpRuntime:
         """
         if self._acp_backend == ACP_BACKEND_KAS:
             return METHOD_KAS_SESSION_DELETE
+        if self._acp_backend == ACP_BACKEND_OPENCODE:
+            # opencode has no session/terminate extension; use close_session.
+            return "session/close"
         return METHOD_SESSION_TERMINATE
 
     # ── Session Management ──
@@ -1752,14 +1769,18 @@ class AcpRuntime:
         # explicit override reaches set_mode here.
         mode_agent = agent or (self._agent if kas_agents else None)
         if mode_agent and self._mode_available(mode_agent, resp):
-            try:
-                await self._send_and_await(
-                    METHOD_SET_MODE,
-                    set_mode_params(session_id, mode_agent),
-                )
-            except Exception:
-                await self.terminate_session(session_id)
-                raise
+            # opencode manages agents internally — skip set_mode for it.
+            if self._acp_backend == ACP_BACKEND_OPENCODE:
+                pass  # no-op: opencode has no mode switching
+            else:
+                try:
+                    await self._send_and_await(
+                        METHOD_SET_MODE,
+                        set_mode_params(session_id, mode_agent),
+                    )
+                except Exception:
+                    await self.terminate_session(session_id)
+                    raise
             # Whether set_mode actually SWITCHED modes: the servers that
             # initialized during session/new belong to the mode kiro-cli
             # started the session on. If the requested agent differs, those
