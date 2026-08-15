@@ -1699,6 +1699,9 @@ class AcpRuntime:
         if mcp_servers is None:
             # Resolve the overlay off the event loop: the lookup stats/reads
             # files, and blocking the loop stalls every other session's I/O.
+            # opencode uses the same broker-stub mechanism as kiro-cli: the stubs
+            # are Python subprocesses that connect back to the gateway socket,
+            # so they work regardless of which ACP backend launches them.
             mcp_servers = await asyncio.to_thread(
                 pooled_session_servers, self._mcp_gateway_overlay, agent or self._agent
             )
