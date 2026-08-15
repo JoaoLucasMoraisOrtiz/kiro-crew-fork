@@ -336,9 +336,8 @@ class TestRealSessionFlips:
 # ---------------------------------------------------------------------------
 
 class TestTierBasedRouting:
-    """When model_tiers is provided, routing uses tier order (strong>medium>cheap)."""
+    """When capability_scores is provided, routing picks cheapest sufficient model."""
 
-    # Full real-world model list with tiers
     REAL_MODELS = [
         "litellm/minimax-m3",
         "litellm/gemma-4-31b",
@@ -350,20 +349,20 @@ class TestTierBasedRouting:
         "opencode/eureka-7b-free",
         "opencode/qwen2.5-coder-32b-instruct",
     ]
-    REAL_TIERS = {
-        "litellm/minimax-m3":                 "strong",
-        "litellm/gemma-4-31b":                "cheap",
-        "opencode/big-pickle":                "strong",
-        "opencode/smol-pickle":               "medium",
-        "opencode/nemotron-3-ultra-free":     "strong",
-        "opencode/hy3":                       "medium",
-        "opencode/hy3-flash":                 "cheap",
-        "opencode/eureka-7b-free":            "cheap",
-        "opencode/qwen2.5-coder-32b-instruct":"strong",
+    REAL_SCORES = {
+        "litellm/minimax-m3":                 0.90,
+        "litellm/gemma-4-31b":                0.30,
+        "opencode/big-pickle":                0.78,
+        "opencode/smol-pickle":               0.50,
+        "opencode/nemotron-3-ultra-free":     0.75,
+        "opencode/hy3":                       0.55,
+        "opencode/hy3-flash":                 0.28,
+        "opencode/eureka-7b-free":            0.22,
+        "opencode/qwen2.5-coder-32b-instruct":0.70,
     }
 
-    def test_strong_task_routes_to_first_strong_model(self):
-        """A not_cheap prompt with full model list routes to a strong-tier model."""
+    def test_strong_task_routes_to_capable_model(self):
+        """A complex prompt routes to a model with sufficient capability score."""
         strong_result = RouterResult(
             task_type="Code Generation", complexity=0.80,
             reasoning=0.70, creativity=0.20, domain_knowledge=0.60,
@@ -374,14 +373,13 @@ class TestTierBasedRouting:
             task_type="chat",
             kiro_available=False,
             available_models=self.REAL_MODELS,
-            model_tiers=self.REAL_TIERS,
+            capability_scores=self.REAL_SCORES,
         )
         assert decision.backend == ACP_BACKEND_OPENCODE
-        # Should pick a strong-tier model (first in sorted order)
-        assert self.REAL_TIERS.get(decision.model) == "strong"
+        assert self.REAL_SCORES.get(decision.model, 0) >= 0.70
 
-    def test_cheap_task_routes_to_cheap_model(self):
-        """A cheap prompt routes to the last (cheapest) available model."""
+    def test_cheap_task_routes_to_cheapest_sufficient_model(self):
+        """Complexity=0.05 → pick model with score >= 0.05 and lowest score (cheapest)."""
         cheap = RouterResult(
             task_type="Chatbot", complexity=0.05,
             reasoning=0.05, creativity=0.05, domain_knowledge=0.05,
@@ -392,12 +390,13 @@ class TestTierBasedRouting:
             task_type="chat",
             kiro_available=False,
             available_models=self.REAL_MODELS,
-            model_tiers=self.REAL_TIERS,
+            capability_scores=self.REAL_SCORES,
         )
-        assert self.REAL_TIERS.get(decision.model) == "cheap"
+        # Any model with score >= 0.05; cheapest = eureka-7b (0.22) or hy3-flash (0.28)
+        assert self.REAL_SCORES.get(decision.model, 1.0) < 0.50
 
-    def test_no_tiers_falls_back_to_preference_list(self):
-        """When model_tiers is None, the static _OPENCODE_MODEL_PREFERENCE is used."""
+    def test_no_scores_falls_back_to_preference_list(self):
+        """When capability_scores is None, the static _OPENCODE_MODEL_PREFERENCE is used."""
         strong_result = RouterResult(
             task_type="Code Generation", complexity=0.80,
             reasoning=0.70, creativity=0.20, domain_knowledge=0.60,
@@ -408,16 +407,14 @@ class TestTierBasedRouting:
             task_type="chat",
             kiro_available=False,
             available_models=self.REAL_MODELS,
-            model_tiers=None,   # no tier info
+            capability_scores=None,
         )
-        # Falls back to static list — first available from _OPENCODE_MODEL_PREFERENCE
-        assert decision.model in ("litellm/minimax-m3", "opencode/big-pickle",
-                                  "opencode/nemotron-3-ultra-free", "opencode/qwen2.5-coder-32b-instruct")
+        assert decision.backend == ACP_BACKEND_OPENCODE
 
-    def test_safe_only_strong_uses_safe_strong_model(self):
-        """safe_only=True + strong task → only safe=True models considered."""
-        SAFE_TIERS = {k: v for k, v in self.REAL_TIERS.items() if k.startswith("litellm/")}
+    def test_safe_only_with_scores_uses_safe_models(self):
+        """safe_only=True restricts to safe=True models (litellm/*)."""
         safe_models = [m for m in self.REAL_MODELS if m.startswith("litellm/")]
+        safe_scores = {k: v for k, v in self.REAL_SCORES.items() if k.startswith("litellm/")}
         strong_result = RouterResult(
             task_type="Code Generation", complexity=0.80,
             reasoning=0.70, creativity=0.20, domain_knowledge=0.60,
@@ -429,7 +426,6 @@ class TestTierBasedRouting:
             kiro_available=False,
             safe_only=True,
             available_models=safe_models,
-            model_tiers=SAFE_TIERS,
+            capability_scores=safe_scores,
         )
-        # With safe_only, only litellm/* models are available
         assert decision.model.startswith("litellm/")

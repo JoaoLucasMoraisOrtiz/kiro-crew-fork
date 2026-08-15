@@ -151,8 +151,8 @@ interface RawModel {
    *  (e.g. a local LiteLLM proxy), false or absent for third-party free-tier
    *  models whose data policy is outside the operator's control. */
   safe?: boolean
-  /** Capability tier: "strong" | "medium" | "cheap". Set by opencode_list_models.py. */
-  tier?: 'strong' | 'medium' | 'cheap'
+  /** Capability score 0.0–1.0 from opencode_list_models.py. */
+  capability_score?: number
 }
 
 /** The window a /api/models row reports, or 0 when it reports none. */
@@ -365,7 +365,7 @@ export class AcpAdapter implements ProviderAdapter {
           contextWindow: reported || MODEL_TOKENS[m.model_name] || DEFAULT_CONTEXT,
           rateMultiplier: rowMultiplier(m),
           safe: m.safe,
-          tier: m.tier,
+          capabilityScore: m.capability_score,
         }
       })
       writeCachedModels(result) // remember this good live list for next hiccup

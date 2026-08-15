@@ -190,34 +190,41 @@ class TestSafeField:
 
 
 
-class TestTierField:
-    """Tests for the tier field classification."""
+class TestCapabilityScoreField:
+    """Tests for the capability_score field."""
 
-    def test_tier_field_present_on_all_models(self):
+    def test_score_field_present_on_all_models(self):
         models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
         for m in models:
-            assert "tier" in m, f"Model {m['model_name']} missing 'tier' field"
-            assert m["tier"] in ("strong", "medium", "cheap"), (
-                f"Invalid tier {m['tier']} for {m['model_name']}"
-            )
+            assert "capability_score" in m, f"Model {m['model_name']} missing 'capability_score'"
+            score = m["capability_score"]
+            assert isinstance(score, float), f"capability_score must be float, got {type(score)}"
+            assert 0.0 <= score <= 1.0, f"score {score} out of range for {m['model_name']}"
 
-    def test_minimax_m3_is_strong(self):
+    def test_minimax_m3_has_high_score(self):
         models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
         by_name = {m["model_name"]: m for m in models}
-        assert by_name["litellm/minimax-m3"]["tier"] == "strong"
+        assert by_name["litellm/minimax-m3"]["capability_score"] >= 0.85
 
-    def test_gemma_4_31b_is_cheap(self):
+    def test_gemma_4_31b_has_low_score(self):
         models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
         by_name = {m["model_name"]: m for m in models}
-        assert by_name["litellm/gemma-4-31b"]["tier"] == "cheap"
+        assert by_name["litellm/gemma-4-31b"]["capability_score"] <= 0.40
 
     def test_big_pickle_is_strong(self):
         models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
         by_name = {m["model_name"]: m for m in models}
-        assert by_name["opencode/big-pickle"]["tier"] == "strong"
+        assert by_name["opencode/big-pickle"]["capability_score"] >= 0.70
 
-    def test_unknown_model_defaults_to_medium(self):
-        """A model not in _MODEL_TIER should default to 'medium' (conservative)."""
+    def test_score_ordering_minimax_stronger_than_gemma(self):
+        """Sanity: minimax-m3 must score higher than gemma-4-31b."""
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        by_name = {m["model_name"]: m for m in models}
+        assert (by_name["litellm/minimax-m3"]["capability_score"]
+                > by_name["litellm/gemma-4-31b"]["capability_score"])
+
+    def test_unknown_model_defaults_to_mid_range(self):
+        """A model not in _MODEL_CAPABILITY_SCORE defaults to 0.50."""
         raw = """\
 opencode/some-unknown-future-model
 {
@@ -230,11 +237,11 @@ opencode/some-unknown-future-model
 """
         models = parse_verbose_output(raw)
         assert len(models) == 1
-        assert models[0]["tier"] == "medium"
+        assert models[0]["capability_score"] == 0.50
 
-    def test_tier_in_json_output(self):
+    def test_score_in_json_output(self):
         models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
         payload = json.loads(json.dumps({"models": models}))
         for m in payload["models"]:
-            assert "tier" in m
-            assert m["tier"] in ("strong", "medium", "cheap")
+            assert "capability_score" in m
+            assert isinstance(m["capability_score"], float)

@@ -32,7 +32,7 @@ Context-aware promotion (session_history):
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp.types import ACP_BACKEND_KIRO, ACP_BACKEND_OPENCODE
 from kiro_crew.routing.nvidia_router import RouterResult, _STRONG_TASK_TYPES, _WEAK_TASK_TYPES
@@ -42,18 +42,21 @@ if TYPE_CHECKING:
 
 # Default thresholds (overridden at runtime by CalibrationStore)
 _DEFAULT_THRESHOLDS: dict[str, float] = {
-    "kiro_threshold": 0.55,   # tuned: analysis tasks score 0.55-0.65
+    "kiro_threshold": 0.55,
     "medium_threshold": 0.30,
-    # below medium_threshold → cheapest model
 }
 
-# Canonical model identifiers, in descending capability/cost order
+# Canonical model identifiers
 _MODEL_KIRO = "auto"
 _MODEL_MINIMAX = "litellm/minimax-m3"
 _MODEL_GEMMA = "litellm/gemma-4-31b"
 
-# Default preference order for opencode models (strongest → cheapest)
+# Static fallback preference order (strong → cheap) used when no capability_scores
+# are provided. Listed in descending capability order.
 _OPENCODE_MODEL_PREFERENCE = [_MODEL_MINIMAX, _MODEL_GEMMA]
+
+# Default capability score for models not in the scores map
+_DEFAULT_CAPABILITY_SCORE: float = 0.50
 
 # ── Context-aware session promotion ─────────────────────────────────────────
 # A short follow-up in an ongoing complex conversation is promoted to not_cheap.
@@ -135,11 +138,29 @@ def make_routing_decision(
     calibration: "CalibrationStore | None" = None,
     session_history: list[str] | None = None,
     prompt: str = "",
-    # Optional tier map from /api/models: {"litellm/minimax-m3": "strong", ...}
-    # When provided, the policy selects the best available model by tier instead
-    # of relying on the static _OPENCODE_MODEL_PREFERENCE list.
-    model_tiers: dict[str, str] | None = None,
+    # capability_scores: {model_name: float 0-1} from /api/models.
+    # When provided, selects cheapest sufficient model instead of first available.
+    # Replaces the old model_tiers dict.
+    capability_scores: dict[str, float] | None = None,
+    # Optional availability checker for LiteLLM health + 429 cooldown.
+    availability: "Any | None" = None,
 ) -> RoutingDecision:
+    """Translate a RouterResult into a concrete (backend, model) decision.
+
+    Model selection with capability_scores:
+      Picks the cheapest available model whose capability_score >= complexity.
+      Falls back to the most capable available model if none meets the threshold.
+      This minimises cost while guaranteeing quality.
+
+    Rate-limit / health awareness:
+      When ``availability`` (a ModelAvailabilityChecker) is provided, models
+      reported unhealthy by LiteLLM /health or in local 429 cooldown are
+      excluded from consideration before scoring.
+
+    Session history promotion:
+      Short ambiguous follow-ups in complex sessions are promoted to
+      complexity=_CONTEXT_PROMOTE_TO so they don't accidentally go to cheap.
+    """
     """Translate a RouterResult into a concrete (backend, model) decision.
 
     ``available_models`` constrains decisions to what is actually served.
@@ -176,26 +197,33 @@ def make_routing_decision(
         context_promoted = True
 
     # Build an ordered list of opencode models we can actually use.
-    # When model_tiers is provided (from /api/models), order by tier:
-    #   strong → medium → cheap (descending capability)
-    # Fallback to static _OPENCODE_MODEL_PREFERENCE when no tier info.
-    _TIER_ORDER = {"strong": 0, "medium": 1, "cheap": 2}
+    # When capability_scores is provided, sort by score descending (most capable first).
+    # The helpers best_opencode/cheap_opencode/medium_opencode use this list.
+    _scores = capability_scores or {}
+
     if available_models is not None:
-        avail_set = set(available_models)
-        if model_tiers:
-            # Sort available models by tier (strong first), exclude 'auto'
+        candidates = [m for m in available_models if m != "auto"]
+        # Apply availability filter if checker provided
+        if availability is not None:
+            try:
+                candidates = availability.filter_available(candidates)
+            except Exception:
+                pass  # Availability checker error → use all candidates
+        if _scores:
+            # Sort by score descending (most capable first)
             opencode_models = sorted(
-                [m for m in available_models if m != "auto"],
-                key=lambda m: _TIER_ORDER.get(model_tiers.get(m, "medium"), 1),
+                candidates,
+                key=lambda m: _scores.get(m, _DEFAULT_CAPABILITY_SCORE),
+                reverse=True,
             )
         else:
             # Fallback: static preference list filtered to available
+            avail_set = set(candidates)
             opencode_models = [m for m in _OPENCODE_MODEL_PREFERENCE if m in avail_set]
             if not opencode_models:
-                opencode_models = [m for m in available_models
-                                   if m not in ("auto",) and m.startswith("litellm/")]
-            if not opencode_models and available_models:
-                opencode_models = [m for m in available_models if m != "auto"]
+                opencode_models = [m for m in candidates if m.startswith("litellm/")]
+            if not opencode_models:
+                opencode_models = list(candidates)
     else:
         opencode_models = list(_OPENCODE_MODEL_PREFERENCE)
 
@@ -221,18 +249,25 @@ def make_routing_decision(
         )
 
     def medium_opencode(reason_suffix: str = "") -> RoutingDecision:
-        # Pick the first model that is at least "medium strength"
-        # (prefers minimax over gemma; if neither available, takes best)
-        for pref in (_MODEL_MINIMAX,):
-            if available_models is None or pref in set(available_models or []):
-                return RoutingDecision(
-                    backend=ACP_BACKEND_OPENCODE,
-                    model=pref,
-                    reason=f"medium_opencode{reason_suffix}, complexity={c:.3f}",
-                    complexity=c, task_type=prompt_task, available_used=opencode_models,
-                    context_promoted=context_promoted,
-                )
-        return best_opencode(reason_suffix)
+        # Pick the cheapest model that meets the medium complexity bar (c).
+        # With capability_scores: pick lowest score >= c (cheapest sufficient).
+        # Without scores: prefer minimax over gemma.
+        if _scores and opencode_models:
+            sufficient = [m for m in opencode_models if _scores.get(m, _DEFAULT_CAPABILITY_SCORE) >= c]
+            if sufficient:
+                # Cheapest sufficient = last in the descending-score sorted list
+                model = sufficient[-1]
+            else:
+                model = opencode_models[0]  # best available fallback
+        else:
+            model = _MODEL_MINIMAX if (available_models is None or _MODEL_MINIMAX in set(available_models or [])) else (opencode_models[0] if opencode_models else _MODEL_GEMMA)
+        return RoutingDecision(
+            backend=ACP_BACKEND_OPENCODE,
+            model=model,
+            reason=f"medium_opencode{reason_suffix}, complexity={c:.3f}",
+            complexity=c, task_type=prompt_task, available_used=opencode_models,
+            context_promoted=context_promoted,
+        )
 
     # ── 1. Background / subagent → always cheapest available ────────────────
     if task_type in ("background", "subagent"):

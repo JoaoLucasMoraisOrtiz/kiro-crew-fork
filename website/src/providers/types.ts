@@ -128,11 +128,11 @@ export interface ModelInfo {
    *  routes through a third-party free tier whose data policy is outside the
    *  operator's control. Used by the "safe only" auto filter. */
   safe?: boolean
-  /** Capability tier for routing: "strong" | "medium" | "cheap".
-   *  Set by the opencode_list_models.py converter; absent for legacy/cached
-   *  rows. Used by the routing policy to select the best available model by
-   *  capability without hard-coding model IDs. */
-  tier?: 'strong' | 'medium' | 'cheap'
+  /** Capability score 0.0–1.0 (higher = more capable / expensive).
+   *  Set by opencode_list_models.py; absent for legacy/cached rows.
+   *  Used by the routing policy to pick the cheapest model whose score
+   *  meets the prompt complexity threshold. */
+  capabilityScore?: number
 }
 
 export interface PermissionMode {
