@@ -4062,6 +4062,35 @@ async def _run_chat(
             "activity_event", {"slot": slot.key, "kind": "status", "text": "Creating session…"}
         )
         slot.model = _normalize_model(slot.model or "") or ""
+        # ── Auto-routing: when the user left the model as "auto", apply the
+        # capability-score + rate-limit-aware router to pick the best concrete
+        # model for this prompt. Falls back silently to normal auto on any error.
+        # Only fires on new turns (not resumes), and only when model is "auto"
+        # (a user-pinned model is always honoured verbatim).
+        if not slot.model or slot.model == "auto":
+            try:
+                from kiro_crew.routing.auto_router import resolve_auto_model
+                _provider = getattr(state, "provider", None) or getattr(state.sessions, "_provider", None)
+                _kiro_ok = getattr(state.sessions, "_kiro_available", True)
+                _safe = getattr(slot, "_safe_only", False)
+                _routed_backend, _routed_model = resolve_auto_model(
+                    slot=slot,
+                    message=message,
+                    provider=_provider,
+                    kiro_available=_kiro_ok,
+                    safe_only=_safe,
+                )
+                if _routed_model and _routed_model != "auto":
+                    slot.model = _routed_model
+                    # If routing chose opencode backend, set acp_backend override
+                    if _routed_backend and hasattr(slot, "acp_backend"):
+                        slot.acp_backend = _routed_backend  # type: ignore[attr-defined]
+                    logger.debug(
+                        "AutoRouter: slot=%s routed to model=%r backend=%r",
+                        slot.key, _routed_model, _routed_backend,
+                    )
+            except Exception as _re:
+                logger.debug("AutoRouter hook failed: %s", _re)
         # Consume a deferred project-change reset queued while idle, before
         # get_or_create or we'd reuse the stale session for one turn. Safe here:
         # no session lock is held yet, so reset() can't self-kill.
