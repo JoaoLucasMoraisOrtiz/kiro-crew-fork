@@ -29,8 +29,8 @@ if TYPE_CHECKING:
 
 # Default thresholds (overridden at runtime by CalibrationStore)
 _DEFAULT_THRESHOLDS: dict[str, float] = {
-    "kiro_threshold": 0.65,   # complexity > this → kiro-cli (Claude/Bedrock)
-    "medium_threshold": 0.35, # complexity > this → medium model
+    "kiro_threshold": 0.55,   # tuned: analysis tasks score 0.55-0.65
+    "medium_threshold": 0.30,
     # below medium_threshold → cheapest model
 }
 

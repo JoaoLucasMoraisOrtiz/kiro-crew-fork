@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 # Sensible defaults that match the routing_policy defaults
 _DEFAULT_THRESHOLDS: dict = {
     "kiro_threshold": 0.65,
-    "medium_threshold": 0.35,
+    "medium_threshold": 0.30,  # lowered from 0.35 to better fit heuristic score range
     "last_calibrated": 0.0,
     "calibration_version": 0,
     "total_events_seen": 0,
