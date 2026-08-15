@@ -246,3 +246,96 @@ def test_routing_decision_carries_task_type():
     r = _result(task_type="Extraction", complexity=0.4)
     d = make_routing_decision(r, kiro_available=False)
     assert d.task_type == "Extraction"
+
+
+
+# ── available_models constraint tests ─────────────────────────────────────
+
+
+def test_policy_available_models_excludes_minimax():
+    """When minimax-m3 is not available, medium falls back to gemma."""
+    r = _result(task_type="Open QA", complexity=0.5)
+    d = make_routing_decision(
+        r,
+        kiro_available=False,
+        available_models=["litellm/gemma-4-31b"],  # only gemma available
+    )
+    assert d.model == "litellm/gemma-4-31b"
+
+
+def test_policy_available_models_kiro_unavailable_strong_task_uses_best():
+    """Code Generation + no kiro → uses best available opencode model."""
+    r = _result(task_type="Code Generation", complexity=0.3)
+    d = make_routing_decision(
+        r,
+        kiro_available=False,
+        available_models=["litellm/minimax-m3", "litellm/gemma-4-31b"],
+    )
+    assert d.backend == ACP_BACKEND_OPENCODE
+    assert d.model == "litellm/minimax-m3"  # best available
+
+
+def test_policy_available_models_kiro_unavailable_strong_task_only_gemma():
+    """Code Generation + no kiro + only gemma → gemma (not error)."""
+    r = _result(task_type="Code Generation", complexity=0.3)
+    d = make_routing_decision(
+        r,
+        kiro_available=False,
+        available_models=["litellm/gemma-4-31b"],
+    )
+    assert d.backend == ACP_BACKEND_OPENCODE
+    assert d.model == "litellm/gemma-4-31b"
+
+
+def test_policy_available_models_only_kiro_but_kiro_unavailable():
+    """If no opencode models listed but kiro is also unavailable → falls back."""
+    r = _result(task_type="Chatbot", complexity=0.1)
+    # No models at all → uses _OPENCODE_MODEL_PREFERENCE fallback
+    d = make_routing_decision(r, kiro_available=False, available_models=[])
+    assert d.backend == ACP_BACKEND_OPENCODE  # must not raise
+
+
+def test_policy_available_models_none_means_no_constraint():
+    """available_models=None (default) → backward-compatible behavior."""
+    r = _result(task_type="Open QA", complexity=0.5)
+    d = make_routing_decision(r, kiro_available=False, available_models=None)
+    # Should still pick minimax as the medium model without constraint
+    assert d.model == "litellm/minimax-m3"
+
+
+def test_policy_available_models_high_complexity_kiro_unavailable():
+    """High complexity + kiro unavailable → best available opencode."""
+    r = _result(task_type="Open QA", complexity=0.9)
+    d = make_routing_decision(
+        r,
+        kiro_available=False,
+        available_models=["litellm/minimax-m3", "litellm/gemma-4-31b"],
+    )
+    # Can't go to kiro → best opencode (minimax)
+    assert d.backend == ACP_BACKEND_OPENCODE
+    assert d.model == "litellm/minimax-m3"
+
+
+def test_policy_available_models_safe_only_only_gemma():
+    """safe_only + only gemma available → gemma at any complexity."""
+    r = _result(task_type="Open QA", complexity=0.8)
+    d = make_routing_decision(
+        r,
+        safe_only=True,
+        kiro_available=True,
+        available_models=["litellm/gemma-4-31b"],
+    )
+    assert d.backend == ACP_BACKEND_OPENCODE
+    assert d.model == "litellm/gemma-4-31b"
+
+
+def test_policy_available_used_is_set_when_models_provided():
+    """available_used field is populated when available_models is passed."""
+    r = _result(task_type="Chatbot", complexity=0.1)
+    d = make_routing_decision(
+        r,
+        kiro_available=False,
+        available_models=["litellm/minimax-m3", "litellm/gemma-4-31b"],
+    )
+    assert d.available_used is not None
+    assert len(d.available_used) > 0
