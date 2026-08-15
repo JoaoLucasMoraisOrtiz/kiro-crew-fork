@@ -123,6 +123,11 @@ export interface ModelInfo {
    * is absent.
    */
   rateMultiplier?: number
+  /** True when this model routes through the operator's own infrastructure
+   *  (e.g. a self-hosted LiteLLM proxy). False or absent means the model
+   *  routes through a third-party free tier whose data policy is outside the
+   *  operator's control. Used by the "safe only" auto filter. */
+  safe?: boolean
 }
 
 export interface PermissionMode {

@@ -1,7 +1,7 @@
 import { useState, useRef, useLayoutEffect } from 'react'
 import { motion } from 'framer-motion'
 import { Trans } from 'react-i18next'
-import { ChevronRight, ChevronLeft, Settings2, Pin, Check, Ban } from 'lucide-react'
+import { ChevronRight, ChevronLeft, Settings2, Pin, Check, Ban, Shield } from 'lucide-react'
 import { Input } from './ui'
 import ModelDropdownList, { type ModelItem } from './ModelDropdownList'
 import ReasoningEffortDropdown from './ReasoningEffortDropdown'
@@ -31,6 +31,12 @@ interface Props {
    *  call sites that have no router (or don't want the link) are unaffected —
    *  the row is simply not rendered. */
   onSetDefault?: () => void
+  /** Whether "safe only" filtering is active. When true, the picker shows only
+   *  models with safe=true (plus Auto). Omit to hide the toggle row. */
+  safeOnly?: boolean
+  /** Toggle the safeOnly filter. Paired with safeOnly — both must be provided
+   *  for the toggle row to render. */
+  onToggleSafeOnly?: () => void
   /** Pin the currently-active model as this agent's own default, in place. Omit
    *  to hide the row (e.g. surfaces with no agent in scope). */
   onPinToAgent?: () => void
@@ -65,7 +71,7 @@ export default function ModelEffortDropdown({
   anchorRect, dropdownRef, inputRef, models, activeModel, onSelectModel,
   filter, setFilter, onClose, hasEffort, slot, currentEffort, onListKeyDown, onSetDefault,
   defaultEffort = '', onPinToAgent, agentName = '', pinModelName = '',
-  pinModelUnavailable = false, pinnedToAgent = false,
+  pinModelUnavailable = false, pinnedToAgent = false, safeOnly, onToggleSafeOnly,
 }: Props) {
   const [showEffort, setShowEffort] = useState(false)
   const modelPage = useRef<HTMLDivElement>(null)
@@ -76,7 +82,7 @@ export default function ModelEffortDropdown({
   useLayoutEffect(() => {
     const el = showEffort ? effortPage.current : modelPage.current
     if (el) setHeight(el.offsetHeight)
-  }, [showEffort, models.length, filter, currentEffort, hasEffort, onSetDefault, onPinToAgent, agentName, pinModelName, pinModelUnavailable, pinnedToAgent])
+  }, [showEffort, models.length, filter, currentEffort, hasEffort, onSetDefault, onPinToAgent, agentName, pinModelName, pinModelUnavailable, pinnedToAgent, safeOnly])
 
   // Right-align the dropdown to the button's right edge (clamped to viewport).
   const left = Math.max(8, Math.min(anchorRect.right - WIDTH, window.innerWidth - WIDTH - 8))
@@ -158,6 +164,22 @@ export default function ModelEffortDropdown({
                       />}
                 </span>
                 {pinnedToAgent ? <Check size={13} className="text-accent" /> : pinModelUnavailable ? <Ban size={13} /> : <Pin size={13} />}
+              </button>
+            )}
+            {onToggleSafeOnly !== undefined && safeOnly !== undefined && (
+              <button
+                type="button"
+                onClick={onToggleSafeOnly}
+                aria-pressed={safeOnly}
+                className="shrink-0 border-t border-border flex items-center justify-between gap-2 px-3 py-2 text-[12px] cursor-pointer bg-transparent border-x-0 border-b-0 text-muted hover:text-text hover:bg-bg-hover transition-colors"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Shield size={12} className={safeOnly ? 'text-accent' : ''} />
+                  {safeOnly ? 'Safe only (sua infra)' : 'Todos os modelos'}
+                </span>
+                <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${safeOnly ? 'bg-accent/20 text-accent' : 'bg-bg-hover text-muted'}`}>
+                  {safeOnly ? 'ON' : 'OFF'}
+                </span>
               </button>
             )}
             {onSetDefault && (

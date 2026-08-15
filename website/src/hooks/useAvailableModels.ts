@@ -43,7 +43,7 @@ const PLACEHOLDER: ModelInfo[] = [{ name: 'auto', description: '' }]
  * kiro-cli. Other mounted observers still fetch normally — `enabled` gates who
  * *triggers* a fetch, not what lands in the cache.
  */
-export function useAvailableModels({ enabled }: { enabled?: boolean } = {}): ModelInfo[] {
+export function useAvailableModels({ enabled, safeOnly }: { enabled?: boolean; safeOnly?: boolean } = {}): ModelInfo[] {
   const provider = useProvider()
   const { data } = useQuery({
     queryKey: ['available-models', provider.id],
@@ -51,5 +51,11 @@ export function useAvailableModels({ enabled }: { enabled?: boolean } = {}): Mod
     refetchInterval: modelListRefetchInterval,
     ...(enabled === undefined ? {} : { enabled }),
   })
-  return data ?? PLACEHOLDER
+  const all = data ?? PLACEHOLDER
+  if (!safeOnly) return all
+  // In safe-only mode: keep "auto" (always present) + models explicitly marked safe.
+  // If no model carries safe=true (e.g. cold start), fall back to the full list so
+  // the picker never goes empty.
+  const safeModels = all.filter(m => m.name === 'auto' || m.safe === true)
+  return safeModels.length > 1 ? safeModels : all
 }

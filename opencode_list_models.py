@@ -18,6 +18,12 @@ import re
 
 OPENCODE_ROOT = sys.argv[1] if len(sys.argv) > 1 else r"C:\Users\jlortiz\opencode-breaking-chains"
 
+# Models classified as "safe" for privacy-sensitive use.
+# Only models routed through your OWN infrastructure (e.g. your LiteLLM proxy)
+# should be marked safe. Models routed through third-party free tiers (opencode
+# Zen, etc.) are NOT safe because data may leave your control.
+_SAFE_PROVIDERS = frozenset({"litellm"})
+
 # Known context windows for LiteLLM models (fallback when opencode reports 0)
 _KNOWN_WINDOWS: dict[str, int] = {
     "minimax-m3": 1_000_000,
@@ -95,6 +101,9 @@ def parse_verbose_output(text: str) -> list[dict]:
             "supports_tool_use": bool((meta.get("capabilities") or {}).get("toolcall", True)),
             "supports_vision": bool(((meta.get("capabilities") or {}).get("input") or {}).get("image", False)),
             "supports_reasoning": bool((meta.get("capabilities") or {}).get("reasoning", False)),
+            # True only for models routed through your own infrastructure.
+            # "opencode/*" free-tier models route through Anomaly's servers.
+            "safe": provider_id in _SAFE_PROVIDERS,
         })
 
     return models

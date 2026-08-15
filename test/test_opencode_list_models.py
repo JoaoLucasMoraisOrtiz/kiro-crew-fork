@@ -158,3 +158,32 @@ class TestGetContextWindow:
     def test_exact_known_values(self):
         assert get_context_window("gemma-4-31b", 0) == 128_000
         assert get_context_window("deepseek-v3", 0) == 128_000
+
+
+class TestSafeField:
+    """Tests for the safe field classification."""
+
+    def test_litellm_models_are_safe(self):
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        by_name = {m["model_name"]: m for m in models}
+        assert by_name["litellm/minimax-m3"]["safe"] is True
+        assert by_name["litellm/gemma-4-31b"]["safe"] is True
+
+    def test_opencode_free_models_are_not_safe(self):
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        by_name = {m["model_name"]: m for m in models}
+        assert by_name["opencode/big-pickle"]["safe"] is False
+
+    def test_safe_field_present_on_all_models(self):
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        for m in models:
+            assert "safe" in m, f"Model {m['model_name']} missing 'safe' field"
+            assert isinstance(m["safe"], bool), f"safe must be bool, got {type(m['safe'])}"
+
+    def test_safe_field_in_json_output(self):
+        """The safe field must survive JSON serialization round-trip."""
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        payload = json.loads(json.dumps({"models": models}))
+        for m in payload["models"]:
+            assert "safe" in m
+            assert isinstance(m["safe"], bool)

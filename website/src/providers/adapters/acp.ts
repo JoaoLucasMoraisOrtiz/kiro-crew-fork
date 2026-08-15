@@ -147,6 +147,10 @@ interface RawModel {
    *  gateway/kiro-cli predating the field simply omits it, and we render no
    *  badge rather than inventing a price (see ModelInfo.rateMultiplier). */
   rate_multiplier?: number
+  /** True when this model routes through the operator's OWN infrastructure
+   *  (e.g. a local LiteLLM proxy), false or absent for third-party free-tier
+   *  models whose data policy is outside the operator's control. */
+  safe?: boolean
 }
 
 /** The window a /api/models row reports, or 0 when it reports none. */
@@ -358,6 +362,7 @@ export class AcpAdapter implements ProviderAdapter {
           description: m.description || '',
           contextWindow: reported || MODEL_TOKENS[m.model_name] || DEFAULT_CONTEXT,
           rateMultiplier: rowMultiplier(m),
+          safe: m.safe,
         }
       })
       writeCachedModels(result) // remember this good live list for next hiccup
