@@ -1,0 +1,160 @@
+"""Tests for opencode-list-models.py model parser.
+
+Run with: python -m pytest test/test_opencode_list_models.py -v
+"""
+import json
+import sys
+import os
+
+# Add the project root to path so we can import the helper
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from opencode_list_models import parse_verbose_output, get_context_window
+
+
+SAMPLE_VERBOSE_OUTPUT = """\
+opencode/big-pickle
+{
+  "id": "big-pickle",
+  "api": {
+    "id": "big-pickle",
+    "npm": "@ai-sdk/openai-compatible",
+    "url": "https://opencode.ai/zen/v1"
+  },
+  "status": "active",
+  "name": "Big Pickle",
+  "providerID": "opencode",
+  "capabilities": {
+    "temperature": true,
+    "reasoning": false,
+    "toolcall": true,
+    "input": {"text": true, "image": false},
+    "output": {"text": true}
+  },
+  "limit": {
+    "context": 200000,
+    "output": 16000
+  }
+}
+litellm/minimax-m3
+{
+  "id": "minimax-m3",
+  "api": {
+    "id": "minimax-m3",
+    "npm": "@ai-sdk/openai-compatible"
+  },
+  "status": "active",
+  "name": "MiniMax M3",
+  "providerID": "litellm",
+  "capabilities": {
+    "toolcall": true,
+    "reasoning": false,
+    "input": {"text": true, "image": false}
+  },
+  "limit": {
+    "context": 0,
+    "output": 0
+  }
+}
+litellm/gemma-4-31b
+{
+  "id": "gemma-4-31b",
+  "api": {
+    "id": "gemma-4-31b",
+    "npm": "@ai-sdk/openai-compatible"
+  },
+  "status": "active",
+  "name": "Gemma 4 31B",
+  "providerID": "litellm",
+  "capabilities": {
+    "toolcall": true,
+    "reasoning": false,
+    "input": {"text": true, "image": true}
+  },
+  "limit": {
+    "context": 128000,
+    "output": 8096
+  }
+}
+"""
+
+
+class TestParseVerboseOutput:
+    def test_parses_correct_number_of_models(self):
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        assert len(models) == 3
+
+    def test_model_name_is_providerid_slash_modelid(self):
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        names = {m["model_name"] for m in models}
+        assert "opencode/big-pickle" in names
+        assert "litellm/minimax-m3" in names
+        assert "litellm/gemma-4-31b" in names
+
+    def test_display_name_from_metadata(self):
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        by_name = {m["model_name"]: m for m in models}
+        assert by_name["opencode/big-pickle"]["display_name"] == "Big Pickle"
+        assert by_name["litellm/minimax-m3"]["display_name"] == "MiniMax M3"
+
+    def test_context_window_from_limit_field(self):
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        by_name = {m["model_name"]: m for m in models}
+        assert by_name["opencode/big-pickle"]["context_window_tokens"] == 200_000
+        assert by_name["litellm/gemma-4-31b"]["context_window_tokens"] == 128_000
+
+    def test_context_window_fallback_for_zero(self):
+        """When limit.context is 0, fall back to _KNOWN_WINDOWS or default."""
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        by_name = {m["model_name"]: m for m in models}
+        # minimax-m3 has context=0 → falls back to _KNOWN_WINDOWS["minimax-m3"] = 1_000_000
+        assert by_name["litellm/minimax-m3"]["context_window_tokens"] == 1_000_000
+
+    def test_tool_use_capability(self):
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        for m in models:
+            assert m["supports_tool_use"] is True  # all sample models support toolcall
+
+    def test_vision_capability_from_image_input(self):
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        by_name = {m["model_name"]: m for m in models}
+        assert by_name["opencode/big-pickle"]["supports_vision"] is False
+        assert by_name["litellm/gemma-4-31b"]["supports_vision"] is True
+
+    def test_required_fields_present(self):
+        """Each entry must have all fields KiroCrew's api_models handler reads."""
+        required = {"model_name", "display_name", "context_window_tokens",
+                    "provider_id", "supports_tool_use", "supports_vision", "supports_reasoning"}
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        for m in models:
+            missing = required - set(m.keys())
+            assert not missing, f"Model {m.get('model_name')} missing fields: {missing}"
+
+    def test_output_is_valid_json_shape(self):
+        """The full output wraps models in {"models": [...]} dict."""
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        payload = json.dumps({"models": models})
+        parsed = json.loads(payload)
+        assert isinstance(parsed.get("models"), list)
+        assert len(parsed["models"]) == 3
+
+    def test_empty_output_returns_empty_list(self):
+        assert parse_verbose_output("") == []
+
+    def test_output_with_only_blank_lines_returns_empty_list(self):
+        assert parse_verbose_output("\n\n\n") == []
+
+
+class TestGetContextWindow:
+    def test_known_model_with_zero_limit(self):
+        assert get_context_window("minimax-m3", 0) == 1_000_000
+
+    def test_known_model_with_nonzero_limit_uses_limit(self):
+        assert get_context_window("minimax-m3", 50_000) == 50_000
+
+    def test_unknown_model_with_zero_returns_default(self):
+        assert get_context_window("some-unknown-model-xyz", 0) == 200_000
+
+    def test_exact_known_values(self):
+        assert get_context_window("gemma-4-31b", 0) == 128_000
+        assert get_context_window("deepseek-v3", 0) == 128_000

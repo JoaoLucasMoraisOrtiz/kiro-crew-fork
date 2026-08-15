@@ -7,6 +7,7 @@ REM Handles the commands KiroCrew sends:
 REM   opencode-acp-launcher.cmd --version        -> print version
 REM   opencode-acp-launcher.cmd whoami            -> print identity
 REM   opencode-acp-launcher.cmd acp [...]         -> start ACP server over stdio
+REM   opencode-acp-launcher.cmd chat --list-models --format json -> list models as JSON
 
 set OPENCODE_ROOT=C:\Users\jlortiz\opencode-breaking-chains
 set OPENCODE_CONFIG=%OPENCODE_ROOT%\opencode.jsonc
@@ -29,6 +30,14 @@ REM Handle acp (the actual ACP server mode)
 if "%~1"=="acp" (
     bun run --cwd "%OPENCODE_ROOT%\packages\opencode" --conditions=browser src/index.ts acp
     exit /b %ERRORLEVEL%
+)
+
+REM Handle chat --list-models --format json (model picker for the dashboard)
+if "%~1"=="chat" (
+    if "%~2"=="--list-models" (
+        python "%~dp0opencode_list_models.py" "%OPENCODE_ROOT%"
+        exit /b %ERRORLEVEL%
+    )
 )
 
 REM Fallback: pass through to opencode CLI
