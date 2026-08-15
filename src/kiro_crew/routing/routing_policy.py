@@ -128,13 +128,17 @@ def _should_promote_from_context(
 
 def make_routing_decision(
     result: RouterResult,
-    task_type: str = "chat",          # "chat" | "background" | "subagent"
+    task_type: str = "chat",
     safe_only: bool = False,
     kiro_available: bool = True,
-    available_models: list[str] | None = None,  # model_names from /api/models
+    available_models: list[str] | None = None,
     calibration: "CalibrationStore | None" = None,
-    session_history: list[str] | None = None,   # prior turn labels in this session
-    prompt: str = "",                            # raw prompt text for context promotion
+    session_history: list[str] | None = None,
+    prompt: str = "",
+    # Optional tier map from /api/models: {"litellm/minimax-m3": "strong", ...}
+    # When provided, the policy selects the best available model by tier instead
+    # of relying on the static _OPENCODE_MODEL_PREFERENCE list.
+    model_tiers: dict[str, str] | None = None,
 ) -> RoutingDecision:
     """Translate a RouterResult into a concrete (backend, model) decision.
 
@@ -171,18 +175,27 @@ def make_routing_decision(
         c = _CONTEXT_PROMOTE_TO
         context_promoted = True
 
-    # Build an ordered list of opencode models we can actually use
+    # Build an ordered list of opencode models we can actually use.
+    # When model_tiers is provided (from /api/models), order by tier:
+    #   strong → medium → cheap (descending capability)
+    # Fallback to static _OPENCODE_MODEL_PREFERENCE when no tier info.
+    _TIER_ORDER = {"strong": 0, "medium": 1, "cheap": 2}
     if available_models is not None:
         avail_set = set(available_models)
-        # Ordered: strongest first, only keep models that are in available_models
-        opencode_models = [m for m in _OPENCODE_MODEL_PREFERENCE if m in avail_set]
-        # If nothing from our preferred list is available, use whatever is available
-        if not opencode_models:
-            opencode_models = [m for m in available_models
-                               if m not in ("auto",) and m.startswith("litellm/")]
-        # Last resort: use first available model of any kind
-        if not opencode_models and available_models:
-            opencode_models = [m for m in available_models if m != "auto"]
+        if model_tiers:
+            # Sort available models by tier (strong first), exclude 'auto'
+            opencode_models = sorted(
+                [m for m in available_models if m != "auto"],
+                key=lambda m: _TIER_ORDER.get(model_tiers.get(m, "medium"), 1),
+            )
+        else:
+            # Fallback: static preference list filtered to available
+            opencode_models = [m for m in _OPENCODE_MODEL_PREFERENCE if m in avail_set]
+            if not opencode_models:
+                opencode_models = [m for m in available_models
+                                   if m not in ("auto",) and m.startswith("litellm/")]
+            if not opencode_models and available_models:
+                opencode_models = [m for m in available_models if m != "auto"]
     else:
         opencode_models = list(_OPENCODE_MODEL_PREFERENCE)
 
@@ -245,7 +258,7 @@ def make_routing_decision(
         return best_opencode(f"_strong_task={prompt_task}_kiro_unavailable")
 
     # ── 4. High complexity → kiro (best quality + MCP tools) ───────────────
-    if kiro_available and c > kiro_t:
+    if kiro_available and c >= kiro_t:
         return RoutingDecision(
             backend=ACP_BACKEND_KIRO,
             model=_MODEL_KIRO,

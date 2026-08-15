@@ -18,6 +18,32 @@ export function isPricedMultiplier(value: number | undefined): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
 
+/** Sentinel name for the "auto, safe-only" virtual model entry.
+ *  Selecting this in the picker applies the safe-only filter and routes via
+ *  the auto routing policy but constrained to safe=true models only. */
+export const AUTO_SAFE_NAME = 'auto-safe'
+
+/**
+ * The model-picker list: Auto first, Auto-Safe second, then every other model.
+ *
+ * The `auto-safe` row is a SYNTHETIC entry — it does not map to a real model
+ * ID the backend knows. When selected, ChatPage treats it as `model=auto` +
+ * `safeOnly=true`, filtering the routing pool to safe=true models only.
+ *
+ * We only add auto-safe when the list includes at least one safe=true model
+ * (otherwise the row would route identically to regular auto).
+ */
+export function withAutoFirst(models: ModelInfo[]): ModelInfo[] {
+  const live = models.find(m => m.name === 'auto')
+  const rest = models.filter(m => m.name && m.name !== 'auto' && m.name !== AUTO_SAFE_NAME)
+  const hasSafeModels = rest.some(m => m.safe === true)
+  // auto-safe is only added when there are safe=true models to constrain to.
+  const autoSafe: ModelInfo[] = hasSafeModels
+    ? [{ name: AUTO_SAFE_NAME, description: '', safe: true }]
+    : []
+  return [{ ...live, name: 'auto', description: '' }, ...autoSafe, ...rest]
+}
+
 /**
  * The model-picker list: a short-labelled Auto row first, then every other
  * model in the backend's own order.
@@ -46,17 +72,3 @@ export function isPricedMultiplier(value: number | undefined): value is number {
  * deliberate (one Auto row is the contract; a duplicate is a backend bug we
  * should not render twice) and is asserted by an output-length test.
  */
-export function withAutoFirst(models: ModelInfo[]): ModelInfo[] {
-  const live = models.find(m => m.name === 'auto')
-  const rest = models.filter(m => m.name && m.name !== 'auto')
-  // `description: ''` rather than the English word: the picker renders Auto's
-  // short label from a catalog key at render time
-  // (`components.modelDropdownList.auto_default`). Carrying the literal here
-  // would put untranslated user-visible copy in a data module — which the
-  // i18n gate measures per-file against the base, so relocating it from the
-  // five old call sites into this one still counts as new untranslated copy.
-  // Translating it HERE would be worse than the literal: the result is cached
-  // in React Query, so it would freeze whichever language was active when the
-  // list was fetched.
-  return [{ ...live, name: 'auto', description: '' }, ...rest]
-}

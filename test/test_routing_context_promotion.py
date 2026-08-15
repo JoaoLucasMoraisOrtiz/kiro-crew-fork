@@ -328,3 +328,108 @@ class TestRealSessionFlips:
         )
         assert decision.backend == ACP_BACKEND_OPENCODE
         assert decision.context_promoted is False
+
+
+
+# ---------------------------------------------------------------------------
+# Tier-based model selection
+# ---------------------------------------------------------------------------
+
+class TestTierBasedRouting:
+    """When model_tiers is provided, routing uses tier order (strong>medium>cheap)."""
+
+    # Full real-world model list with tiers
+    REAL_MODELS = [
+        "litellm/minimax-m3",
+        "litellm/gemma-4-31b",
+        "opencode/big-pickle",
+        "opencode/smol-pickle",
+        "opencode/nemotron-3-ultra-free",
+        "opencode/hy3",
+        "opencode/hy3-flash",
+        "opencode/eureka-7b-free",
+        "opencode/qwen2.5-coder-32b-instruct",
+    ]
+    REAL_TIERS = {
+        "litellm/minimax-m3":                 "strong",
+        "litellm/gemma-4-31b":                "cheap",
+        "opencode/big-pickle":                "strong",
+        "opencode/smol-pickle":               "medium",
+        "opencode/nemotron-3-ultra-free":     "strong",
+        "opencode/hy3":                       "medium",
+        "opencode/hy3-flash":                 "cheap",
+        "opencode/eureka-7b-free":            "cheap",
+        "opencode/qwen2.5-coder-32b-instruct":"strong",
+    }
+
+    def test_strong_task_routes_to_first_strong_model(self):
+        """A not_cheap prompt with full model list routes to a strong-tier model."""
+        strong_result = RouterResult(
+            task_type="Code Generation", complexity=0.80,
+            reasoning=0.70, creativity=0.20, domain_knowledge=0.60,
+            confidence=0.95, latency_ms=1.0, features={},
+        )
+        decision = make_routing_decision(
+            result=strong_result,
+            task_type="chat",
+            kiro_available=False,
+            available_models=self.REAL_MODELS,
+            model_tiers=self.REAL_TIERS,
+        )
+        assert decision.backend == ACP_BACKEND_OPENCODE
+        # Should pick a strong-tier model (first in sorted order)
+        assert self.REAL_TIERS.get(decision.model) == "strong"
+
+    def test_cheap_task_routes_to_cheap_model(self):
+        """A cheap prompt routes to the last (cheapest) available model."""
+        cheap = RouterResult(
+            task_type="Chatbot", complexity=0.05,
+            reasoning=0.05, creativity=0.05, domain_knowledge=0.05,
+            confidence=0.95, latency_ms=1.0, features={},
+        )
+        decision = make_routing_decision(
+            result=cheap,
+            task_type="chat",
+            kiro_available=False,
+            available_models=self.REAL_MODELS,
+            model_tiers=self.REAL_TIERS,
+        )
+        assert self.REAL_TIERS.get(decision.model) == "cheap"
+
+    def test_no_tiers_falls_back_to_preference_list(self):
+        """When model_tiers is None, the static _OPENCODE_MODEL_PREFERENCE is used."""
+        strong_result = RouterResult(
+            task_type="Code Generation", complexity=0.80,
+            reasoning=0.70, creativity=0.20, domain_knowledge=0.60,
+            confidence=0.95, latency_ms=1.0, features={},
+        )
+        decision = make_routing_decision(
+            result=strong_result,
+            task_type="chat",
+            kiro_available=False,
+            available_models=self.REAL_MODELS,
+            model_tiers=None,   # no tier info
+        )
+        # Falls back to static list — first available from _OPENCODE_MODEL_PREFERENCE
+        assert decision.model in ("litellm/minimax-m3", "opencode/big-pickle",
+                                  "opencode/nemotron-3-ultra-free", "opencode/qwen2.5-coder-32b-instruct")
+
+    def test_safe_only_strong_uses_safe_strong_model(self):
+        """safe_only=True + strong task → only safe=True models considered."""
+        SAFE_TIERS = {k: v for k, v in self.REAL_TIERS.items() if k.startswith("litellm/")}
+        safe_models = [m for m in self.REAL_MODELS if m.startswith("litellm/")]
+        strong_result = RouterResult(
+            task_type="Code Generation", complexity=0.80,
+            reasoning=0.70, creativity=0.20, domain_knowledge=0.60,
+            confidence=0.95, latency_ms=1.0, features={},
+        )
+        decision = make_routing_decision(
+            result=strong_result,
+            task_type="chat",
+            kiro_available=False,
+            safe_only=True,
+            available_models=safe_models,
+            model_tiers=SAFE_TIERS,
+        )
+        # With safe_only, only litellm/* models are available
+        assert decision.model.startswith("litellm/")

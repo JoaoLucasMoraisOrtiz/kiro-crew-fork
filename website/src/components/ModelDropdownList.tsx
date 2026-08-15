@@ -1,7 +1,8 @@
 import { useRef, useEffect } from 'react'
-import { Check } from 'lucide-react'
+import { Check, Shield } from 'lucide-react'
 
 import { isPricedMultiplier } from '../providers/modelList'
+import { AUTO_SAFE_NAME } from '../providers/modelList'
 import type { ModelInfo } from '../providers/types'
 import { fmtNumber } from '../i18n/format'
 import { i18nT } from '../i18n/t'
@@ -119,7 +120,14 @@ export default function ModelDropdownList({ models, activeModel, onSelect }: {
         return (
           <button key={m.name} ref={active ? activeRef : undefined} role="option" aria-selected={active} tabIndex={-1} className={`w-full text-left px-2.5 py-2 flex flex-col gap-0.5 rounded-md cursor-pointer transition-all border-none bg-transparent ${active ? 'bg-accent-subtle' : 'hover:bg-bg-hover'}`} onClick={() => onSelect(m.name)}>
             <div className="flex items-center gap-2">
-              <span data-model-name className={`text-[13px] font-mono font-semibold truncate ${active ? 'text-accent' : 'text-text'}`}>{m.name}</span>
+              <span data-model-name className={`text-[13px] font-mono font-semibold truncate ${active ? 'text-accent' : 'text-text'}`}>
+                {m.name === AUTO_SAFE_NAME
+                  ? <span className="flex items-center gap-1">
+                      <Shield size={12} className="text-ok shrink-0" />
+                      auto (safe)
+                    </span>
+                  : m.name}
+              </span>
               {active && <span className="text-accent text-[12px]"><Check className="lucide-inline" /></span>}
               {/* Credit multiplier. Rendered only when the backend reported a
                   usable one — a cold-start or pre-feature cached row has none,
@@ -154,9 +162,15 @@ export default function ModelDropdownList({ models, activeModel, onSelect }: {
                 on the row: kiro's own Auto description is long enough to unbalance
                 the list, and translating it at fetch time would freeze the language
                 in the React Query cache. Static key, so it stays statically
-                resolvable for check-i18n-keys. */}
+                resolvable for check-i18n-keys.
+                auto-safe shows a fixed description since it is a synthetic entry. */}
             {m.name === 'auto'
               ? <span className="text-[12px] text-muted leading-tight">{i18nT('components.modelDropdownList.auto_default')}</span>
+              : m.name === AUTO_SAFE_NAME
+              ? <span className="text-[12px] text-muted leading-tight flex items-center gap-1">
+                  <Shield size={10} className="text-ok shrink-0" />
+                  Apenas modelos na sua infraestrutura
+                </span>
               : m.description && <span className="text-[12px] text-muted leading-tight">{m.description}</span>}
           </button>
         )

@@ -24,6 +24,30 @@ OPENCODE_ROOT = sys.argv[1] if len(sys.argv) > 1 else r"C:\Users\jlortiz\opencod
 # Zen, etc.) are NOT safe because data may leave your control.
 _SAFE_PROVIDERS = frozenset({"litellm"})
 
+# Capability tier for routing — ordered strong > medium > cheap.
+# These inform _OPENCODE_MODEL_PREFERENCE in routing_policy.py.
+#   strong: frontier-class models capable of complex reasoning, long-context analysis
+#   medium: capable but cheaper; good for most coding and Q&A
+#   cheap:  smallest/fastest; appropriate for trivial tasks and follow-ups
+_MODEL_TIER: dict[str, str] = {
+    # LiteLLM (self-hosted) — your infrastructure
+    "minimax-m3":             "strong",
+    "minimax-m2.7-highspeed": "medium",
+    "gemma-4-31b":            "cheap",
+    "deepseek-v3":            "strong",
+    "deepseek-r1":            "strong",
+    "mistral-small-latest":   "medium",
+    "gpt-5.4-nano":           "cheap",
+    # opencode free tier (Zen / Anomaly infra)
+    "big-pickle":             "strong",   # opencode's flagship free model
+    "nemotron-3-ultra-free":  "strong",   # NVIDIA Llama-3.3-70B equivalent
+    "qwen2.5-coder-32b-instruct": "strong",
+    "hy3":                    "medium",   # Tencent Hunyuan
+    "smol-pickle":            "medium",   # lighter opencode free model
+    "hy3-flash":              "cheap",    # Hunyuan Flash
+    "eureka-7b-free":         "cheap",    # small, fast
+}
+
 # Known context windows for LiteLLM models (fallback when opencode reports 0)
 _KNOWN_WINDOWS: dict[str, int] = {
     "minimax-m3": 1_000_000,
@@ -104,6 +128,12 @@ def parse_verbose_output(text: str) -> list[dict]:
             # True only for models routed through your own infrastructure.
             # "opencode/*" free-tier models route through Anomaly's servers.
             "safe": provider_id in _SAFE_PROVIDERS,
+            # Capability tier: "strong" | "medium" | "cheap".
+            # Used by routing_policy._OPENCODE_MODEL_PREFERENCE to select the
+            # right model without knowing exact model IDs at routing time.
+            # Unknown models default to "medium" (conservative — better to
+            # over-spend slightly than to under-serve a complex task).
+            "tier": _MODEL_TIER.get(model_id, "medium"),
         })
 
     return models

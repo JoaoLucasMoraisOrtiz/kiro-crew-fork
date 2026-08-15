@@ -77,6 +77,7 @@ import { usePanelTabs, openPanelView, clearInlineDraft, getInlineDraft, claimApp
 import { useFilteredDropdown } from '../hooks/useFilteredDropdown'
 import { useAvailableModels } from '../hooks/useAvailableModels'
 import { useSafeModelFilter } from '../hooks/useSafeModelFilter'
+import { AUTO_SAFE_NAME } from '../providers/modelList'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { useAgents } from '../hooks/useAgents'
 import AgentDropdownList, { ManageAgentsFooter } from '../components/AgentDropdownList'
@@ -6940,7 +6941,15 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
                 onListKeyDown={onModelListKeyDown}
                 models={filteredModels}
                 activeModel={shownModel}
-                onSelectModel={name => switchModel(name)}
+                onSelectModel={name => {
+                  if (name === AUTO_SAFE_NAME) {
+                    // auto-safe: route via auto but restrict pool to safe=true models
+                    setSafeOnly(true)
+                    switchModel('auto')
+                  } else {
+                    switchModel(name)
+                  }
+                }}
                 filter={modelFilter}
                 setFilter={setModelFilter}
                 onClose={() => setModelDropdown(false)}

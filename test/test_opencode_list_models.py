@@ -187,3 +187,54 @@ class TestSafeField:
         for m in payload["models"]:
             assert "safe" in m
             assert isinstance(m["safe"], bool)
+
+
+
+class TestTierField:
+    """Tests for the tier field classification."""
+
+    def test_tier_field_present_on_all_models(self):
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        for m in models:
+            assert "tier" in m, f"Model {m['model_name']} missing 'tier' field"
+            assert m["tier"] in ("strong", "medium", "cheap"), (
+                f"Invalid tier {m['tier']} for {m['model_name']}"
+            )
+
+    def test_minimax_m3_is_strong(self):
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        by_name = {m["model_name"]: m for m in models}
+        assert by_name["litellm/minimax-m3"]["tier"] == "strong"
+
+    def test_gemma_4_31b_is_cheap(self):
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        by_name = {m["model_name"]: m for m in models}
+        assert by_name["litellm/gemma-4-31b"]["tier"] == "cheap"
+
+    def test_big_pickle_is_strong(self):
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        by_name = {m["model_name"]: m for m in models}
+        assert by_name["opencode/big-pickle"]["tier"] == "strong"
+
+    def test_unknown_model_defaults_to_medium(self):
+        """A model not in _MODEL_TIER should default to 'medium' (conservative)."""
+        raw = """\
+opencode/some-unknown-future-model
+{
+  "id": "some-unknown-future-model",
+  "name": "Future Model",
+  "providerID": "opencode",
+  "capabilities": {"toolcall": true, "input": {"text": true, "image": false}},
+  "limit": {"context": 128000, "output": 8000}
+}
+"""
+        models = parse_verbose_output(raw)
+        assert len(models) == 1
+        assert models[0]["tier"] == "medium"
+
+    def test_tier_in_json_output(self):
+        models = parse_verbose_output(SAMPLE_VERBOSE_OUTPUT)
+        payload = json.loads(json.dumps({"models": models}))
+        for m in payload["models"]:
+            assert "tier" in m
+            assert m["tier"] in ("strong", "medium", "cheap")
