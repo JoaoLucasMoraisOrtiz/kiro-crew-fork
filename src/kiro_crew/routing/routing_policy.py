@@ -34,7 +34,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp.types import ACP_BACKEND_KIRO, ACP_BACKEND_OPENCODE, ACP_BACKEND_ANTIGRAVITY
+from kiro_crew.acp.types import ACP_BACKEND_KIRO, ACP_BACKEND_OPENCODE
 from kiro_crew.routing.nvidia_router import RouterResult, _STRONG_TASK_TYPES, _WEAK_TASK_TYPES
 
 if TYPE_CHECKING:
@@ -271,10 +271,11 @@ def make_routing_decision(
 
     def best_model(reason_suffix: str = "") -> RoutingDecision:
         """
-        Pick the cheapest sufficient model across ALL available models
-        (opencode + antigravity), selecting the one with score >= c.
-        Antigravity models use ACP_BACKEND_ANTIGRAVITY; opencode use ACP_BACKEND_OPENCODE.
-        Falls back to best_opencode if no scores or no antigravity models available.
+        Pick the cheapest sufficient model from available opencode models,
+        selecting the one with score >= c.
+
+        Note: antigravity/* models are excluded from auto-routing (future
+        implementation). Users can select them manually via the model picker.
         """
         if not _scores or not opencode_models:
             return best_opencode(reason_suffix)
@@ -284,10 +285,8 @@ def make_routing_decision(
             key=lambda m: _scores.get(m, _DEFAULT_CAPABILITY_SCORE),
         )
         model = sufficient[0] if sufficient else opencode_models[0]
-        # Determine backend from model prefix
-        backend = ACP_BACKEND_ANTIGRAVITY if model.startswith("antigravity/") else ACP_BACKEND_OPENCODE
         return RoutingDecision(
-            backend=backend,
+            backend=ACP_BACKEND_OPENCODE,
             model=model,
             reason=f"best_model{reason_suffix}, complexity={c:.3f}",
             complexity=c, task_type=prompt_task, available_used=opencode_models,
@@ -298,11 +297,9 @@ def make_routing_decision(
     if task_type in ("background", "subagent"):
         return cheap_opencode(f"_{task_type}")
 
-    # ── 2. safe_only: never route to kiro-cli — but antigravity is safe ────
+    # ── 2. safe_only: never route to kiro-cli ──────────────────────────────
     if safe_only:
         if c > medium_t:
-            # Use best_model which picks cheapest sufficient from safe models
-            # (antigravity/* all have safe=True, so they qualify here)
             return best_model("_safe_only")
         return cheap_opencode("_safe_only")
 

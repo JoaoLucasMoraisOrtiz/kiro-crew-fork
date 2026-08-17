@@ -146,7 +146,12 @@ def _extract_capability_scores(provider: Any) -> dict[str, float]:
 
 
 def _extract_available_model_names(provider: Any) -> list[str] | None:
-    """Return list of available model names from the provider, or None."""
+    """Return list of available model names from the provider, or None.
+
+    Antigravity models (antigravity/*) are excluded from auto-routing:
+    tool-call support is incomplete (future implementation).  Users can still
+    select them manually from the model picker.
+    """
     try:
         getter = getattr(provider, "available_models", None)
         if not callable(getter):
@@ -158,7 +163,8 @@ def _extract_available_model_names(provider: Any) -> list[str] | None:
                 name = m.get("model_name") or m.get("name", "")
             else:
                 name = getattr(m, "name", "")
-            if name and name != "auto":
+            # Exclude antigravity/* from auto-routing (future implementation)
+            if name and name != "auto" and not name.startswith("antigravity/"):
                 names.append(name)
         return names or None
     except Exception:
