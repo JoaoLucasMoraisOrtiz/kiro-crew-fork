@@ -1052,9 +1052,6 @@ async def api_models(request: web.Request) -> web.Response:
                 maintenance_executor(), model_registry.persist_kiro_windows
             )
         models = [m for m in models if not is_deprecated_model(m.get("model_name", ""))]
-        # Exclude antigravity/* models from the picker (future implementation:
-        # tool-call approval loop via MCP session slot routing not complete).
-        models = [m for m in models if not m.get("model_name", "").startswith("antigravity/")]
         models = _entitled_kiro_models(request, models)
         return web.json_response(models)
     except SandboxUnavailableError as exc:
