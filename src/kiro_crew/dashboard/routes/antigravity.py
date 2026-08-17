@@ -717,32 +717,48 @@ async def api_agy_tool_approval(request: web.Request) -> web.Response:
         logger.info("AgyToolApproval: auto-approved %s (trust mode)", tool)
         return web.json_response({"approved": True, "reason": "trust"})
 
-    # Interactive approval: create a future and show in dashboard
+    # Deny immediately if no valid slot — can't route approval to dashboard
+    if not state or not slot:
+        logger.warning("AgyToolApproval: denied %s — no valid slot '%s'", tool, slot_key)
+        return web.json_response({"approved": False, "reason": "no_state"})
+
+    # Interactive approval: create a future and show in dashboard via existing approval system.
+    # Store in the slot's _approval_futures so the existing /api/chat/slots/{slot}/approve
+    # endpoint resolves it when the user clicks Approve/Deny — no new frontend code needed.
     approval_id = f"agy-{uuid.uuid4().hex[:12]}"
     loop = asyncio.get_event_loop()
     future: asyncio.Future = loop.create_future()
     _PENDING_APPROVALS[approval_id] = future
 
-    # Broadcast the approval request to the dashboard
+    # Also register in slot._approval_futures so the existing approve endpoint resolves it
+    if slot is not None and hasattr(slot, "_approval_futures"):
+        slot._approval_futures[approval_id] = future
+
+    # Broadcast using the existing 'approval' WS type so no frontend changes needed
     if state:
-        state.broadcast_ws("agy_tool_approval", {
-            "approval_id": approval_id,
+        state.broadcast_ws("approval", {
+            "id": approval_id,
             "slot": slot_key,
-            "tool": tool,
-            "description": description,
-            "details": details,
+            "tool": f"[agy] {description}",
+            "tool_input": details,
+            "tool_purpose": f"agy model wants to: {description}",
             "source": "agy_mcp",
+            "ts": time.time(),
         })
         logger.info("AgyToolApproval: sent to dashboard, waiting for %s...", approval_id)
 
         # Wait up to 5 minutes for user to respond
         try:
-            approved = await asyncio.wait_for(future, timeout=300.0)
+            result = await asyncio.wait_for(future, timeout=300.0)
+            # The existing approve endpoint sets the future result to "approved" string or bool
+            approved = result in (True, "approved", "trust", "trust_command", "trust_base", "approved_trust_reads")
         except asyncio.TimeoutError:
             approved = False
             logger.warning("AgyToolApproval: timeout waiting for %s", approval_id)
         finally:
             _PENDING_APPROVALS.pop(approval_id, None)
+            if slot is not None and hasattr(slot, "_approval_futures"):
+                slot._approval_futures.pop(approval_id, None)
 
         return web.json_response({"approved": approved, "approval_id": approval_id})
 
