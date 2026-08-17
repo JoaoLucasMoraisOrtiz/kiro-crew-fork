@@ -288,7 +288,7 @@ class AgyProvider:
 
         argv = [
             self._agy_bin,
-            "--print", prompt,
+            "--print", "-",           # "-" = read prompt from stdin (avoids WinError 206 on Windows)
             "--model", bare_model,
             "--output-format", "stream-json",
             "--print-timeout", f"{int(timeout)}s",
@@ -299,16 +299,24 @@ class AgyProvider:
             argv.append("--dangerously-skip-permissions")
 
         logger.info(
-            "AgyProvider: spawning agy model=%s conv=%s",
-            bare_model, conversation_id or "new",
+            "AgyProvider: spawning agy model=%s conv=%s prompt_len=%d",
+            bare_model, conversation_id or "new", len(prompt),
         )
 
         proc = await asyncio.create_subprocess_exec(
             *argv,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
+            stdin=asyncio.subprocess.PIPE,   # prompt via stdin to bypass Windows argv limit
         )
+
+        # Write prompt to stdin then close it so agy sees EOF
+        try:
+            proc.stdin.write(prompt.encode("utf-8", "replace"))  # type: ignore[union-attr]
+            await proc.stdin.drain()                               # type: ignore[union-attr]
+            proc.stdin.close()                                     # type: ignore[union-attr]
+        except Exception as e:
+            logger.warning("AgyProvider: failed to write stdin: %s", e)
 
         conv_id: str = conversation_id or ""
         accumulated_text = ""

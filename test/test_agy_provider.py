@@ -224,6 +224,11 @@ def _make_fake_proc(response_text: str, conv_id: str = "test-conv-id") -> MagicM
     ]
     proc = MagicMock()
     proc.stdout = _FakeStreamReader(lines)
+    # Mock stdin for the new stdin-based prompt passing
+    proc.stdin = MagicMock()
+    proc.stdin.write = MagicMock()
+    proc.stdin.drain = AsyncMock()
+    proc.stdin.close = MagicMock()
     proc.kill = MagicMock()
     proc.wait = AsyncMock(return_value=0)
     return proc
@@ -320,6 +325,9 @@ class TestAgyProviderStreamParsing:
         argv = captured_argv
         assert "--conversation" in argv
         assert "prev-conv-123" in argv
+        # Prompt is now passed via stdin ("-"), not as argument
+        assert "-" in argv          # agy --print - (reads from stdin)
+        assert "continue" not in argv  # prompt NOT in argv
 
 
 # ---------------------------------------------------------------------------
