@@ -170,15 +170,16 @@ def main() -> None:
 
     models = parse_verbose_output(result.stdout)
 
-    # Append Antigravity CLI models (agy) — these are served via the agy binary
-    # using the user's Google account / enterprise contract.
-    # safe=True because they operate under the Google enterprise ToS agreement.
-    try:
-        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
-        from kiro_crew.routing.agy_provider import get_model_list as _agy_models
-        models.extend(_agy_models())
-    except Exception as e:
-        sys.stderr.write(f"[warn] Could not load Antigravity models: {e}\n")
+    # NOTE: Antigravity CLI models (agy) are intentionally NOT included here.
+    # Tool-call approval loop via MCP session slot routing is not fully implemented.
+    # To re-enable, uncomment the block below once the approval loop is complete.
+    #
+    # try:
+    #     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
+    #     from kiro_crew.routing.agy_provider import get_model_list as _agy_models
+    #     models.extend(_agy_models())
+    # except Exception as e:
+    #     sys.stderr.write(f"[warn] Could not load Antigravity models: {e}\n")
 
     print(json.dumps({"models": models}))
 
