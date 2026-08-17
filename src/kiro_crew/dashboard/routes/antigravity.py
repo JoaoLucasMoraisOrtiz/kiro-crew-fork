@@ -57,9 +57,20 @@ def _get_provider():
     return _agy_provider
 
 
-def _openai_chunk(completion_id: str, model: str, content: str, finish: bool = False) -> bytes:
-    """Format a single OpenAI streaming chunk."""
-    chunk = {
+def _openai_chunk(
+    completion_id: str,
+    model: str,
+    content: str,
+    finish: bool = False,
+    conversation_id: str = "",
+    usage: dict | None = None,
+) -> bytes:
+    """Format a single OpenAI streaming chunk.
+
+    conversation_id and usage are embedded in the finish chunk so callers
+    can extract them without needing a non-standard event after [DONE].
+    """
+    chunk: dict = {
         "id": completion_id,
         "object": "chat.completion.chunk",
         "created": int(time.time()),
@@ -70,6 +81,21 @@ def _openai_chunk(completion_id: str, model: str, content: str, finish: bool = F
             "finish_reason": "stop" if finish else None,
         }],
     }
+    if finish:
+        # Embed metadata in the finish chunk — opencode ignores unknown top-level
+        # fields, but consumers can read conversation_id to continue the session
+        # and usage for token accounting.
+        if conversation_id:
+            chunk["_agy_conversation_id"] = conversation_id
+        if usage:
+            chunk["usage"] = {
+                "prompt_tokens":     usage.get("input_tokens", 0),
+                "completion_tokens": usage.get("output_tokens", 0),
+                "total_tokens":      usage.get("total_tokens", 0),
+                # Antigravity extras (stripped from field names to avoid schema issues)
+                "_thinking_tokens":    usage.get("thinking_tokens", 0),
+                "_cache_read_tokens":  usage.get("cache_read_tokens", 0),
+            }
     return f"data: {json.dumps(chunk)}\n\n".encode("utf-8")
 
 
@@ -206,7 +232,6 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
                     "finish_reason": "stop",
                 }],
                 "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-                "_conversation_id": new_conv_id,
             })
         except Exception as e:
             logger.warning("agy non-streaming error: %s", e)
@@ -254,15 +279,16 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
             elif chunk.is_final:
                 if chunk.usage:
                     usage = chunk.usage
-                # Emit finish chunk
-                await resp.write(_openai_chunk(completion_id, model_full, "", finish=True))
+                # Emit finish chunk with conversation_id + usage embedded
+                await resp.write(_openai_chunk(
+                    completion_id, model_full, "",
+                    finish=True,
+                    conversation_id=new_conv_id,
+                    usage=usage or None,
+                ))
 
-        # Send [DONE] + conversation_id header for multi-turn continuity
+        # Send [DONE] — this is the final event opencode expects
         await resp.write(b"data: [DONE]\n\n")
-        if new_conv_id:
-            # Embed conversation_id as a final event so opencode can persist it
-            meta = json.dumps({"conversation_id": new_conv_id, "usage": usage})
-            await resp.write(f"data: {meta}\n\n".encode("utf-8"))
 
     except asyncio.CancelledError:
         pass
