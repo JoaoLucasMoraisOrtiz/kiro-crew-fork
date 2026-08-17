@@ -17,17 +17,26 @@ These endpoints are consumed by the opencode provider configuration:
     }
   }
 
-When opencode sends a chat/completions request, this handler:
-  1. Extracts the model and last user message from the OpenAI messages array
-  2. Runs AgyProvider.run_prompt() to call agy --print
-  3. Streams back text_delta chunks as OpenAI SSE format
+## Multi-turn optimization
+
+When opencode sends a conversation, it always sends the FULL messages[] array.
+This adapter maintains server-side session state so it can:
+
+1. **Same model (Gemini/agy) across turns:** send only the NEW messages since the
+   last turn using `agy --conversation <id>`. The agy CLI keeps the conversation
+   context server-side, and Gemini uses automatic context caching — subsequent
+   turns cost near-zero tokens on the prefix.
+
+2. **Model switch (e.g. Gemini → minimax, then back to Gemini):** when the agy
+   model resumes, pass only the messages it has NOT yet seen as a catch-up
+   context, then use `--conversation` for turns after that.
+
+Session state is stored in `_AGY_SESSIONS` (in-process dict), keyed by a
+session_id derived from the opencode request. The session_id is passed via
+the `X-Agy-Session` header (set by the opencode provider config, or derived
+from the conversation `id` field in the body).
 
 Authentication: no auth required (local-only endpoint, same host as gateway).
-The endpoint is bound to localhost by the gateway's server config.
-
-Streaming format (Server-Sent Events):
-  data: {"id":"...","object":"chat.completion.chunk","choices":[{"delta":{"content":"..."}}]}
-  data: [DONE]
 """
 from __future__ import annotations
 
@@ -36,13 +45,72 @@ import json
 import logging
 import time
 import uuid
+from dataclasses import dataclass, field
 from typing import AsyncIterator
 
 from aiohttp import web
 
 logger = logging.getLogger(__name__)
 
-# Lazy import to avoid loading agy deps at gateway startup
+# ── Session state ────────────────────────────────────────────────────────────
+
+@dataclass
+class _AgySession:
+    """Per-conversation agy session state for multi-turn optimization."""
+    agy_conversation_id: str       # agy's --conversation UUID
+    messages_seen: int             # number of messages from messages[] already in agy context
+    model: str                     # model that owns this agy session (bare model id)
+    created_at: float = field(default_factory=time.monotonic)
+    last_used: float = field(default_factory=time.monotonic)
+
+    def touch(self) -> None:
+        self.last_used = time.monotonic()
+
+
+# session_key → _AgySession
+# session_key is derived from the opencode session / slot key passed in headers
+_AGY_SESSIONS: dict[str, _AgySession] = {}
+
+# Expire sessions idle for more than 2 hours
+_SESSION_TTL_SECS: float = 7200.0
+
+
+def _gc_sessions() -> None:
+    """Remove expired sessions (called lazily on each request)."""
+    now = time.monotonic()
+    expired = [k for k, s in _AGY_SESSIONS.items() if now - s.last_used > _SESSION_TTL_SECS]
+    for k in expired:
+        del _AGY_SESSIONS[k]
+
+
+def _session_key(request: web.Request, body: dict) -> str:
+    """Derive a session key from the request.
+
+    Prefers X-Agy-Session header (set by opencode slot), falls back to
+    a hash of the system prompt (stable across turns for the same conversation).
+    """
+    # opencode sends X-Agy-Session when the adapter is configured with it
+    key = request.headers.get("X-Agy-Session", "")
+    if key:
+        return key
+    # Derive from the first system message content (stable across turns)
+    messages = body.get("messages", [])
+    for msg in messages:
+        if msg.get("role") == "system":
+            content = msg.get("content", "")
+            if isinstance(content, str) and content:
+                return f"sys:{hash(content) & 0xFFFFFF:06x}"
+    # Last resort: stable within this process restart for the same model
+    model = body.get("model", "")
+    if messages:
+        first_user = next((m.get("content","") for m in messages if m.get("role") == "user"), "")
+        if isinstance(first_user, str):
+            return f"u1:{hash(first_user + model) & 0xFFFFFF:06x}"
+    return ""
+
+
+# ── Provider ─────────────────────────────────────────────────────────────────
+
 _agy_provider = None
 
 
@@ -56,6 +124,8 @@ def _get_provider():
             logger.warning("AgyProvider unavailable: %s", e)
     return _agy_provider
 
+
+# ── Formatting helpers ────────────────────────────────────────────────────────
 
 def _openai_chunk(
     completion_id: str,
@@ -82,48 +152,60 @@ def _openai_chunk(
         }],
     }
     if finish:
-        # Embed metadata in the finish chunk — opencode ignores unknown top-level
-        # fields, but consumers can read conversation_id to continue the session
-        # and usage for token accounting.
         if conversation_id:
             chunk["_agy_conversation_id"] = conversation_id
         if usage:
             chunk["usage"] = {
-                "prompt_tokens":     usage.get("input_tokens", 0),
-                "completion_tokens": usage.get("output_tokens", 0),
-                "total_tokens":      usage.get("total_tokens", 0),
-                # Antigravity extras (stripped from field names to avoid schema issues)
+                "prompt_tokens":       usage.get("input_tokens", 0),
+                "completion_tokens":   usage.get("output_tokens", 0),
+                "total_tokens":        usage.get("total_tokens", 0),
                 "_thinking_tokens":    usage.get("thinking_tokens", 0),
                 "_cache_read_tokens":  usage.get("cache_read_tokens", 0),
             }
     return f"data: {json.dumps(chunk)}\n\n".encode("utf-8")
 
 
-def _extract_prompt(messages: list[dict]) -> str:
-    """
-    Extract the effective prompt from an OpenAI messages array.
+def _content_str(content) -> str:
+    """Extract plain text from a message content (str or list)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(
+            part.get("text", "") for part in content
+            if isinstance(part, dict) and part.get("type") == "text"
+        )
+    return str(content) if content else ""
 
-    For agy, we pass the full conversation as a structured prompt since
-    agy --print runs single-turn. The conversation_id parameter handles
-    multi-turn continuity at the agy level.
 
-    We convert the messages to a simple format that agy can understand:
-    - system messages become a preamble
-    - user/assistant turns are formatted as a dialogue
-    - the last user message is the actual prompt for this turn
+def _build_catchup_prompt(messages: list[dict], start_idx: int) -> str:
+    """Build a catch-up context from messages[start_idx:].
+
+    Used when resuming an agy session after messages were sent to a different
+    model — we need agy to know what happened since it last saw the conversation.
     """
+    parts = []
+    for msg in messages[start_idx:]:
+        role = msg.get("role", "")
+        content = _content_str(msg.get("content", ""))
+        if not content:
+            continue
+        if role == "system":
+            parts.append(f"[System] {content}")
+        elif role == "user":
+            parts.append(f"User: {content}")
+        elif role == "assistant":
+            parts.append(f"Assistant: {content}")
+    return "\n\n".join(parts) if parts else ""
+
+
+def _build_full_prompt(messages: list[dict]) -> str:
+    """Build a full prompt from all messages (first turn or no session)."""
     system_parts = []
     dialogue_parts = []
 
     for msg in messages:
         role = msg.get("role", "")
-        content = msg.get("content", "")
-        if isinstance(content, list):
-            # Handle content arrays (vision, etc.) — extract text parts only
-            content = " ".join(
-                part.get("text", "") for part in content
-                if isinstance(part, dict) and part.get("type") == "text"
-            )
+        content = _content_str(msg.get("content", ""))
         if not content:
             continue
         if role == "system":
@@ -133,19 +215,11 @@ def _extract_prompt(messages: list[dict]) -> str:
         elif role == "assistant":
             dialogue_parts.append(f"Assistant: {content}")
 
-    # If there's only one user message (simple turn), just return it directly
-    if not system_parts and len([m for m in messages if m.get("role") == "user"]) == 1:
-        for msg in reversed(messages):
-            if msg.get("role") == "user":
-                content = msg.get("content", "")
-                if isinstance(content, list):
-                    content = " ".join(
-                        part.get("text", "") for part in content
-                        if isinstance(part, dict) and part.get("type") == "text"
-                    )
-                return content
+    # Simple single user message → send directly
+    user_msgs = [m for m in messages if m.get("role") == "user"]
+    if not system_parts and len(user_msgs) == 1:
+        return _content_str(user_msgs[0].get("content", ""))
 
-    # Multi-turn or system prompt: build a structured prompt
     parts = []
     if system_parts:
         parts.append("[System Instructions]\n" + "\n".join(system_parts))
@@ -153,6 +227,56 @@ def _extract_prompt(messages: list[dict]) -> str:
         parts.append("[Conversation]\n" + "\n".join(dialogue_parts))
     return "\n\n".join(parts) if parts else ""
 
+
+def _resolve_prompt_and_conv_id(
+    messages: list[dict],
+    session: _AgySession | None,
+    bare_model: str,
+) -> tuple[str, str | None]:
+    """
+    Decide what prompt to send and which conversation_id to use.
+
+    Returns (prompt, conversation_id_or_None).
+
+    Three cases:
+    1. No session (first turn): send full prompt, no conversation_id
+    2. Same model, session active: send ONLY new messages since last turn
+    3. Model changed (catch-up): send messages since last agy turn, no conversation_id
+       (starts a new agy session with the catch-up context)
+    """
+    n = len(messages)
+
+    if session is None or not session.agy_conversation_id:
+        # Case 1: first turn
+        return _build_full_prompt(messages), None
+
+    # Case 2: same model, continuing existing agy conversation
+    if session.model == bare_model:
+        new_msgs = messages[session.messages_seen:]
+        if not new_msgs:
+            # No new messages (shouldn't happen but handle gracefully)
+            return _build_full_prompt(messages), None
+        # Send only the new messages — just the last user message in most cases
+        if len(new_msgs) == 1 and new_msgs[0].get("role") == "user":
+            # Common case: single new user message
+            prompt = _content_str(new_msgs[0].get("content", ""))
+        else:
+            prompt = _build_catchup_prompt(messages, session.messages_seen)
+        return prompt, session.agy_conversation_id
+
+    # Case 3: model changed — start fresh agy session with catch-up context
+    # Include everything the old session didn't see
+    catchup = _build_catchup_prompt(messages, session.messages_seen)
+    if not catchup:
+        # Nothing new — just send the last user message
+        last_user = next(
+            (m for m in reversed(messages) if m.get("role") == "user"), None
+        )
+        catchup = _content_str(last_user.get("content", "")) if last_user else _build_full_prompt(messages)
+    return catchup, None  # new agy session (no conversation_id)
+
+
+# ── Route handlers ────────────────────────────────────────────────────────────
 
 async def api_antigravity_models(request: web.Request) -> web.Response:
     """GET /antigravity/v1/models — return available Antigravity models."""
@@ -175,7 +299,13 @@ async def api_antigravity_models(request: web.Request) -> web.Response:
 
 
 async def api_antigravity_completions(request: web.Request) -> web.StreamResponse:
-    """POST /antigravity/v1/chat/completions — stream completion via agy CLI."""
+    """POST /antigravity/v1/chat/completions — stream completion via agy CLI.
+
+    Multi-turn optimization: uses server-side session state to send only NEW
+    messages to agy when the same model is used across consecutive turns.
+    """
+    _gc_sessions()  # lazy cleanup of expired sessions
+
     try:
         body = await request.json()
     except Exception:
@@ -184,13 +314,11 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
     model_full = body.get("model", "antigravity/gemini-3.5-flash-low")
     messages = body.get("messages", [])
     stream = body.get("stream", True)
-    # conversation_id for multi-turn continuity (passed in extra params)
-    conv_id = body.get("conversation_id") or None
 
     if not messages:
         return web.Response(status=400, text="messages is required")
 
-    # Strip the provider prefix if opencode sends "antigravity/model-name"
+    # Strip the provider prefix
     model_bare = model_full.removeprefix("antigravity/")
 
     provider = _get_provider()
@@ -207,20 +335,44 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
             status=503,
         )
 
-    prompt = _extract_prompt(messages)
+    # Resolve session state for multi-turn optimization
+    sess_key = _session_key(request, body)
+    session = _AGY_SESSIONS.get(sess_key) if sess_key else None
+
+    prompt, agy_conv_id = _resolve_prompt_and_conv_id(messages, session, model_bare)
+
+    if not prompt:
+        # Fallback: send the last user message
+        last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+        prompt = _content_str(last_user.get("content", "")) if last_user else ""
     if not prompt:
         return web.Response(status=400, text="No user message found in messages")
+
+    n_messages = len(messages)
+    logger.info(
+        "AgyAdapter: model=%s session=%s conv_id=%s msgs=%d→sending=%s",
+        model_bare, sess_key[:8] if sess_key else "none",
+        agy_conv_id[:8] if agy_conv_id else "new",
+        n_messages,
+        f"new_session (full)" if agy_conv_id is None else f"continuation (new msgs only)",
+    )
 
     completion_id = f"chatcmpl-agy-{uuid.uuid4().hex[:12]}"
 
     if not stream:
-        # Non-streaming: collect full response
         try:
             text, new_conv_id = await provider.run_prompt_simple(
                 prompt=prompt,
                 model=model_bare,
-                conversation_id=conv_id,
+                conversation_id=agy_conv_id,
             )
+            # Update session
+            if sess_key and new_conv_id:
+                _AGY_SESSIONS[sess_key] = _AgySession(
+                    agy_conversation_id=new_conv_id,
+                    messages_seen=n_messages,
+                    model=model_bare,
+                )
             return web.json_response({
                 "id": completion_id,
                 "object": "chat.completion",
@@ -250,22 +402,20 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
     await resp.prepare(request)
 
     try:
-        new_conv_id = conv_id or ""
+        new_conv_id = agy_conv_id or ""
         usage: dict = {}
 
         async for chunk in provider.run_prompt(
             prompt=prompt,
             model=model_bare,
-            conversation_id=conv_id,
+            conversation_id=agy_conv_id,
         ):
             if chunk.conversation_id:
                 new_conv_id = chunk.conversation_id
 
             if chunk.error:
-                # Emit error as a content chunk so the client sees it
                 err_msg = f"\n\n[Error: {chunk.error}]"
                 await resp.write(_openai_chunk(completion_id, model_full, err_msg))
-                # Register quota cooldown for auto-routing if this looks like a 429
                 if any(kw in chunk.error.lower() for kw in ("quota", "resource_exhausted", "rate")):
                     try:
                         from kiro_crew.routing.auto_router import record_agy_rate_limit
@@ -279,7 +429,6 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
             elif chunk.is_final:
                 if chunk.usage:
                     usage = chunk.usage
-                # Emit finish chunk with conversation_id + usage embedded
                 await resp.write(_openai_chunk(
                     completion_id, model_full, "",
                     finish=True,
@@ -287,7 +436,19 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
                     usage=usage or None,
                 ))
 
-        # Send [DONE] — this is the final event opencode expects
+        # Update session state so next turn knows where we left off
+        if sess_key and new_conv_id:
+            _AGY_SESSIONS[sess_key] = _AgySession(
+                agy_conversation_id=new_conv_id,
+                messages_seen=n_messages,
+                model=model_bare,
+            )
+            if session and session.agy_conversation_id:
+                logger.info(
+                    "AgyAdapter: session updated conv=%s msgs_seen=%d->%d",
+                    new_conv_id[:8], session.messages_seen, n_messages,
+                )
+
         await resp.write(b"data: [DONE]\n\n")
 
     except asyncio.CancelledError:

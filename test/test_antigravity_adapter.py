@@ -2,9 +2,10 @@
 Tests for the Antigravity OpenAI-compatible adapter (/antigravity/v1/).
 
 Covers:
+- _build_full_prompt: single message, multi-turn, system prompt
+- _resolve_prompt_and_conv_id: same model (sends new msg only), model switch (catchup)
 - GET /antigravity/v1/models returns model list in OpenAI format
 - POST /antigravity/v1/chat/completions streams SSE chunks
-- _extract_prompt: single message, multi-turn, system prompt
 - Error: agy unavailable returns 503
 - Error: no messages returns 400
 - Streaming: text_delta chunks → OpenAI SSE format
@@ -21,7 +22,11 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.dashboard.routes.antigravity import (
-    _extract_prompt,
+    _AgySession,
+    _AGY_SESSIONS,
+    _build_full_prompt,
+    _build_catchup_prompt,
+    _resolve_prompt_and_conv_id,
     api_antigravity_completions,
     api_antigravity_models,
     register,
@@ -30,13 +35,13 @@ from kiro_crew.routing.agy_provider import AgyStreamChunk
 
 
 # ---------------------------------------------------------------------------
-# _extract_prompt (pure unit tests — no HTTP)
+# _build_full_prompt (pure unit tests)
 # ---------------------------------------------------------------------------
 
 class TestExtractPrompt:
     def test_single_user_message(self):
         messages = [{"role": "user", "content": "What is 2+2?"}]
-        assert _extract_prompt(messages) == "What is 2+2?"
+        assert _build_full_prompt(messages) == "What is 2+2?"
 
     def test_multi_turn_includes_history(self):
         messages = [
@@ -44,7 +49,7 @@ class TestExtractPrompt:
             {"role": "assistant", "content": "Hi there"},
             {"role": "user", "content": "What is the weather?"},
         ]
-        prompt = _extract_prompt(messages)
+        prompt = _build_full_prompt(messages)
         assert "Hello" in prompt
         assert "Hi there" in prompt
         assert "What is the weather?" in prompt
@@ -54,33 +59,106 @@ class TestExtractPrompt:
             {"role": "system", "content": "You are a helpful assistant."},
             {"role": "user", "content": "Help me"},
         ]
-        prompt = _extract_prompt(messages)
+        prompt = _build_full_prompt(messages)
         assert "You are a helpful assistant" in prompt
 
     def test_empty_messages_returns_empty(self):
-        assert _extract_prompt([]) == ""
+        assert _build_full_prompt([]) == ""
 
     def test_content_array_extracts_text(self):
         messages = [{"role": "user", "content": [
             {"type": "text", "text": "Describe this"},
             {"type": "image_url", "image_url": {"url": "http://example.com/img.jpg"}},
         ]}]
-        assert _extract_prompt(messages) == "Describe this"
+        assert _build_full_prompt(messages) == "Describe this"
 
     def test_skips_empty_content(self):
         messages = [
             {"role": "user", "content": ""},
             {"role": "user", "content": "Real question"},
         ]
-        prompt = _extract_prompt(messages)
+        prompt = _build_full_prompt(messages)
         assert isinstance(prompt, str)
 
 
 # ---------------------------------------------------------------------------
-# HTTP helpers (no pytest-aiohttp dependency)
+# _resolve_prompt_and_conv_id — multi-turn session logic
+# ---------------------------------------------------------------------------
+
+class TestResolvePromptAndConvId:
+    def test_no_session_sends_full_prompt(self):
+        messages = [{"role": "user", "content": "Hello"}]
+        prompt, conv_id = _resolve_prompt_and_conv_id(messages, None, "gemini-3.5-flash-low")
+        assert prompt == "Hello"
+        assert conv_id is None
+
+    def test_same_model_sends_only_new_message(self):
+        messages = [
+            {"role": "user", "content": "first question"},
+            {"role": "assistant", "content": "first answer"},
+            {"role": "user", "content": "second question"},
+        ]
+        session = _AgySession(
+            agy_conversation_id="test-conv-123",
+            messages_seen=2,  # saw first 2 messages
+            model="gemini-3.5-flash-low",
+        )
+        prompt, conv_id = _resolve_prompt_and_conv_id(messages, session, "gemini-3.5-flash-low")
+        assert "second question" in prompt
+        assert "first question" not in prompt  # not resent
+        assert conv_id == "test-conv-123"
+
+    def test_model_change_starts_new_session_with_catchup(self):
+        messages = [
+            {"role": "user", "content": "first question"},
+            {"role": "assistant", "content": "first answer"},
+            {"role": "user", "content": "second question"},
+        ]
+        session = _AgySession(
+            agy_conversation_id="old-conv",
+            messages_seen=2,
+            model="gemini-3.5-flash-low",  # was using flash
+        )
+        prompt, conv_id = _resolve_prompt_and_conv_id(messages, session, "gemini-3.1-pro-high")
+        assert conv_id is None  # new session
+        assert "second question" in prompt
+
+    def test_same_model_no_new_messages_falls_back_gracefully(self):
+        messages = [{"role": "user", "content": "only message"}]
+        session = _AgySession(
+            agy_conversation_id="conv-x",
+            messages_seen=5,  # more than current (edge case)
+            model="gemini-3.5-flash-low",
+        )
+        prompt, conv_id = _resolve_prompt_and_conv_id(messages, session, "gemini-3.5-flash-low")
+        assert isinstance(prompt, str)
+
+    def test_catchup_includes_full_history_from_unseen_point(self):
+        messages = [
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "q2"},
+            {"role": "assistant", "content": "a2"},
+            {"role": "user", "content": "q3"},
+        ]
+        catchup = _build_catchup_prompt(messages, 2)
+        assert "q2" in catchup
+        assert "a2" in catchup
+        assert "q3" in catchup
+        assert "q1" not in catchup
+
+    def test_catchup_empty_when_nothing_new(self):
+        messages = [{"role": "user", "content": "q1"}]
+        catchup = _build_catchup_prompt(messages, 1)
+        assert catchup == ""
+
+
+# ---------------------------------------------------------------------------
+# HTTP helpers
 # ---------------------------------------------------------------------------
 
 def _make_app() -> web.Application:
+    _AGY_SESSIONS.clear()  # isolate tests
     app = web.Application()
     register(app)
     return app
@@ -126,7 +204,6 @@ class TestModelsEndpoint:
             assert resp.status == 200
             data = await resp.json()
             assert data["object"] == "list"
-            assert isinstance(data["data"], list)
             assert len(data["data"]) > 0
 
     @pytest.mark.asyncio
@@ -149,7 +226,7 @@ class TestModelsEndpoint:
 
 
 # ---------------------------------------------------------------------------
-# POST /antigravity/v1/chat/completions — streaming
+# POST — streaming
 # ---------------------------------------------------------------------------
 
 class TestCompletionsStreaming:
@@ -189,6 +266,26 @@ class TestCompletionsStreaming:
                 assert "[DONE]" in body
 
     @pytest.mark.asyncio
+    async def test_no_extra_data_after_done(self):
+        app = _make_app()
+        provider = _make_fake_provider(_SIMPLE_CHUNKS)
+        async with TestClient(TestServer(app)) as client:
+            with patch("kiro_crew.dashboard.routes.antigravity._get_provider", return_value=provider):
+                resp = await client.post(
+                    "/antigravity/v1/chat/completions",
+                    json={
+                        "model": "antigravity/gemini-3.5-flash-low",
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "stream": True,
+                    }
+                )
+                body = await resp.text()
+        lines = body.strip().split("\n")
+        done_idx = next((i for i, l in enumerate(lines) if "[DONE]" in l), -1)
+        after_done = [l for l in lines[done_idx + 1:] if l.strip()]
+        assert after_done == [], f"Extra data after [DONE]: {after_done}"
+
+    @pytest.mark.asyncio
     async def test_streaming_chunks_parse_as_openai(self):
         app = _make_app()
         provider = _make_fake_provider(_SIMPLE_CHUNKS)
@@ -212,8 +309,52 @@ class TestCompletionsStreaming:
                     pass
         assert len(parsed) >= 2
         assert parsed[0]["object"] == "chat.completion.chunk"
-        assert "choices" in parsed[0]
         assert parsed[0]["choices"][0]["delta"]["content"] in ("Hello ", "world!")
+
+    @pytest.mark.asyncio
+    async def test_finish_chunk_has_conversation_id(self):
+        app = _make_app()
+        provider = _make_fake_provider(_SIMPLE_CHUNKS)
+        async with TestClient(TestServer(app)) as client:
+            with patch("kiro_crew.dashboard.routes.antigravity._get_provider", return_value=provider):
+                resp = await client.post(
+                    "/antigravity/v1/chat/completions",
+                    json={
+                        "model": "antigravity/gemini-3.5-flash-low",
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "stream": True,
+                    }
+                )
+                body = await resp.text()
+        chunks = [json.loads(l[5:].strip()) for l in body.splitlines()
+                  if l.startswith("data:") and "[DONE]" not in l]
+        finish = chunks[-1]
+        assert finish["choices"][0]["finish_reason"] == "stop"
+        assert "_agy_conversation_id" in finish
+
+    @pytest.mark.asyncio
+    async def test_session_updated_after_turn(self):
+        """After a successful turn, session state is stored for next turn."""
+        app = _make_app()
+        provider = _make_fake_provider(_SIMPLE_CHUNKS)
+        messages = [{"role": "user", "content": "hello"}]
+        async with TestClient(TestServer(app)) as client:
+            with patch("kiro_crew.dashboard.routes.antigravity._get_provider", return_value=provider):
+                await client.post(
+                    "/antigravity/v1/chat/completions",
+                    headers={"X-Agy-Session": "test-session-key"},
+                    json={
+                        "model": "antigravity/gemini-3.5-flash-low",
+                        "messages": messages,
+                        "stream": True,
+                    }
+                )
+        # Session should be stored
+        assert "test-session-key" in _AGY_SESSIONS
+        sess = _AGY_SESSIONS["test-session-key"]
+        assert sess.agy_conversation_id == "conv-1"
+        assert sess.messages_seen == len(messages)
+        assert sess.model == "gemini-3.5-flash-low"
 
     @pytest.mark.asyncio
     async def test_no_messages_returns_400(self):
@@ -287,7 +428,7 @@ class TestCompletionsStreaming:
 
 
 # ---------------------------------------------------------------------------
-# POST /antigravity/v1/chat/completions — non-streaming
+# POST — non-streaming
 # ---------------------------------------------------------------------------
 
 class TestCompletionsNonStreaming:
