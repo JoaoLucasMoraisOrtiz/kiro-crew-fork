@@ -266,7 +266,7 @@ class AgyProvider:
         model: str,
         conversation_id: Optional[str] = None,
         timeout: float = 120.0,
-        dangerously_skip_permissions: bool = True,
+        dangerously_skip_permissions: bool = False,
     ) -> AsyncIterator[AgyStreamChunk]:
         """
         Stream a prompt through the agy CLI.
@@ -276,6 +276,11 @@ class AgyProvider:
 
         model: bare model ID like "gemini-3.5-flash-low" (without "antigravity/" prefix)
         conversation_id: pass to continue an existing conversation
+        dangerously_skip_permissions: when False (default), agy runs in
+          'request-review' mode — tools are never executed without human
+          approval, which in headless --print mode means tools simply don't run.
+          Set to True only when you intentionally want agy to use its tools
+          (read files, run commands) autonomously.
         """
         if not self.is_available:
             raise RuntimeError(
