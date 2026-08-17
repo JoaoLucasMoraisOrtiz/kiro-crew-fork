@@ -266,7 +266,7 @@ class AgyProvider:
         model: str,
         conversation_id: Optional[str] = None,
         timeout: float = 120.0,
-        dangerously_skip_permissions: bool = False,
+        dangerously_skip_permissions: bool = True,
     ) -> AsyncIterator[AgyStreamChunk]:
         """
         Stream a prompt through the agy CLI.
@@ -276,11 +276,11 @@ class AgyProvider:
 
         model: bare model ID like "gemini-3.5-flash-low" (without "antigravity/" prefix)
         conversation_id: pass to continue an existing conversation
-        dangerously_skip_permissions: when False (default), agy runs in
-          'request-review' mode — tools are never executed without human
-          approval, which in headless --print mode means tools simply don't run.
-          Set to True only when you intentionally want agy to use its tools
-          (read files, run commands) autonomously.
+        dangerously_skip_permissions: defaults to True so that agy can call
+          MCP tools (kirocrew-agy-tools) for file operations. The AGENTS.md
+          in the project root instructs agy to use ONLY the KiroCrew MCP tools
+          for all file/shell operations, routing them through the KiroCrew
+          approval system. Without this flag, agy cannot call any MCP tools.
         """
         if not self.is_available:
             raise RuntimeError(
@@ -330,6 +330,12 @@ class AgyProvider:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,  # never use stdin — agy ignores it on Windows
+            env={
+                **os.environ,
+                # Ensure kiro_crew is importable by the MCP server subprocesses
+                # that agy launches from mcp_config.json
+                "PYTHONPATH": str(Path(__file__).resolve().parent.parent.parent),
+            },
         )
 
         conv_id: str = conversation_id or ""
