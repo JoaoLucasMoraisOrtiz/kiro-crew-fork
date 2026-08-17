@@ -663,6 +663,117 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
     return resp
 
 
+# Tools that are always allowed without user approval (read-only, safe)
+_ALWAYS_ALLOWED_TOOLS = frozenset({"read_file", "list_directory", "grep_files"})
+# Tools that require approval in interactive mode
+_APPROVAL_REQUIRED_TOOLS = frozenset({"write_file", "edit_file", "run_shell"})
+
+# Pending approval futures: approval_id → asyncio.Future[bool]
+_PENDING_APPROVALS: dict[str, asyncio.Future] = {}
+
+
+async def api_agy_tool_approval(request: web.Request) -> web.Response:
+    """POST /api/agy/tool-approval — request approval for an agy tool call.
+
+    Called by mcp_agy_tools.py when the agy model wants to execute a
+    write/execute operation. This handler checks the slot's approval mode
+    and either auto-approves or shows the request in the dashboard.
+
+    Request body:
+      {
+        "slot": "slot-key",          # KiroCrew slot key
+        "tool": "write_file",        # tool name
+        "description": "...",        # short description for the dashboard
+        "details": "...",            # full details (diff, command, etc.)
+        "source": "agy_mcp"         # identifies this as an agy request
+      }
+
+    Response: {"approved": true/false}
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"approved": False, "error": "invalid JSON"}, status=400)
+
+    tool = body.get("tool", "")
+    slot_key = body.get("slot", "")
+    description = body.get("description", tool)
+    details = body.get("details", "")
+
+    # Read-only tools: always approved
+    if tool in _ALWAYS_ALLOWED_TOOLS:
+        return web.json_response({"approved": True, "reason": "read_only"})
+
+    # Get state and slot
+    state = request.app.get("state")
+    slot = state._slots.get(slot_key) if state else None
+
+    # Auto-approve in yolo/trust mode
+    if state and state.is_yolo_active():
+        logger.info("AgyToolApproval: auto-approved %s (yolo mode)", tool)
+        return web.json_response({"approved": True, "reason": "yolo"})
+
+    if slot and getattr(slot, "approval_mode", "") in ("trust", "yolo"):
+        logger.info("AgyToolApproval: auto-approved %s (trust mode)", tool)
+        return web.json_response({"approved": True, "reason": "trust"})
+
+    # Interactive approval: create a future and show in dashboard
+    approval_id = f"agy-{uuid.uuid4().hex[:12]}"
+    loop = asyncio.get_event_loop()
+    future: asyncio.Future = loop.create_future()
+    _PENDING_APPROVALS[approval_id] = future
+
+    # Broadcast the approval request to the dashboard
+    if state:
+        state.broadcast_ws("agy_tool_approval", {
+            "approval_id": approval_id,
+            "slot": slot_key,
+            "tool": tool,
+            "description": description,
+            "details": details,
+            "source": "agy_mcp",
+        })
+        logger.info("AgyToolApproval: sent to dashboard, waiting for %s...", approval_id)
+
+        # Wait up to 5 minutes for user to respond
+        try:
+            approved = await asyncio.wait_for(future, timeout=300.0)
+        except asyncio.TimeoutError:
+            approved = False
+            logger.warning("AgyToolApproval: timeout waiting for %s", approval_id)
+        finally:
+            _PENDING_APPROVALS.pop(approval_id, None)
+
+        return web.json_response({"approved": approved, "approval_id": approval_id})
+
+    # No state available — deny by default
+    return web.json_response({"approved": False, "reason": "no_state"})
+
+
+async def api_agy_tool_approval_resolve(request: web.Request) -> web.Response:
+    """POST /api/agy/tool-approval/{approval_id}/resolve — resolve a pending approval.
+
+    Called by the dashboard frontend when the user clicks Approve or Deny.
+    Body: {"approved": true/false}
+    """
+    approval_id = request.match_info["approval_id"]
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid JSON"}, status=400)
+
+    future = _PENDING_APPROVALS.get(approval_id)
+    if future is None:
+        return web.json_response({"error": "approval not found"}, status=404)
+    if future.done():
+        return web.json_response({"error": "already resolved"}, status=409)
+
+    approved = bool(body.get("approved", False))
+    future.set_result(approved)
+    logger.info("AgyToolApproval: %s resolved: approved=%s", approval_id, approved)
+    return web.json_response({"ok": True, "approved": approved})
+
+
 def register(app: web.Application) -> None:
     """Register the Antigravity adapter routes."""
     app.router.add_get("/antigravity/v1/models", api_antigravity_models)
@@ -670,4 +781,7 @@ def register(app: web.Application) -> None:
     # Also register with /v1/ prefix in case opencode appends it differently
     app.router.add_get("/antigravity/models", api_antigravity_models)
     app.router.add_post("/antigravity/chat/completions", api_antigravity_completions)
+    # Tool approval endpoint for mcp_agy_tools
+    app.router.add_post("/api/agy/tool-approval", api_agy_tool_approval)
+    app.router.add_post("/api/agy/tool-approval/{approval_id}/resolve", api_agy_tool_approval_resolve)
     logger.info("Antigravity adapter routes registered at /antigravity/v1/")

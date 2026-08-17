@@ -408,6 +408,10 @@ _BYPASS_PREFIXES = (
     # ACP backend from the same host. No user auth needed — it is loopback-only
     # and carries no user secrets beyond what the local Google OAuth token grants.
     "/antigravity/",
+    # agy tool approval: called by mcp_agy_tools.py (Python subprocess launched
+    # by agy) which has no auth token. The endpoint is loopback-only and gated
+    # by the slot's approval_mode — it cannot bypass the user approval flow.
+    "/api/agy/",
 )
 _BYPASS_EXACT = {
     "/logo.png",
