@@ -26,7 +26,9 @@ from kiro_crew.dashboard.routes.antigravity import (
     _AGY_SESSIONS,
     _build_full_prompt,
     _build_catchup_prompt,
+    _build_summary_prompt,
     _resolve_prompt_and_conv_id,
+    _SUMMARIZE_THRESHOLD_CHARS,
     api_antigravity_completions,
     api_antigravity_models,
     register,
@@ -453,3 +455,98 @@ class TestCompletionsNonStreaming:
                 assert data["choices"][0]["message"]["role"] == "assistant"
                 assert "Hello" in data["choices"][0]["message"]["content"]
                 assert data["choices"][0]["finish_reason"] == "stop"
+
+
+
+# ---------------------------------------------------------------------------
+# Summarization logic
+# ---------------------------------------------------------------------------
+
+class TestSummarizationLogic:
+    def test_no_summary_when_history_short(self):
+        """Short conversations don't use summary even with session."""
+        messages = [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"},
+            {"role": "user", "content": "bye"},
+        ]
+        session = _AgySession(
+            agy_conversation_id="old-conv",
+            messages_seen=2,
+            model="gemini-3.5-flash-low",
+        )
+        # Short history → no summary, use catchup
+        prompt, conv_id = _resolve_prompt_and_conv_id(
+            messages, session, "gemini-3.1-pro-low",
+            cached_summary="A summary that won't be used because history is short",
+        )
+        assert conv_id is None
+        assert "bye" in prompt  # got the new message
+
+    def test_summary_used_when_history_long(self):
+        """Long conversations use the cached summary when switching model."""
+        # Build a long history > _SUMMARIZE_THRESHOLD_CHARS
+        long_content = "This is a very detailed technical discussion. " * 300
+        messages = [
+            {"role": "system", "content": "You are a coding assistant."},
+            {"role": "user", "content": long_content},
+            {"role": "assistant", "content": long_content},
+            {"role": "user", "content": "Now switch to a different topic"},
+        ]
+        session = _AgySession(
+            agy_conversation_id="long-conv",
+            messages_seen=3,
+            model="gemini-3.5-flash-low",
+        )
+        summary = "The conversation covered implementing a routing system in KiroCrew."
+        prompt, conv_id = _resolve_prompt_and_conv_id(
+            messages, session, "gemini-3.1-pro-low",
+            cached_summary=summary,
+        )
+        assert conv_id is None
+        assert "[Conversation Summary]" in prompt
+        assert summary in prompt
+        # The new message is also included
+        assert "Now switch" in prompt
+
+    def test_summary_not_used_same_model(self):
+        """Summary is never used when staying on the same model."""
+        messages = [
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "q2"},
+        ]
+        session = _AgySession(
+            agy_conversation_id="conv-same",
+            messages_seen=2,
+            model="gemini-3.5-flash-low",
+            summary="A cached summary",
+        )
+        prompt, conv_id = _resolve_prompt_and_conv_id(
+            messages, session, "gemini-3.5-flash-low",  # same model
+            cached_summary="A cached summary",
+        )
+        # Same model → uses --conversation, sends only new message
+        assert conv_id == "conv-same"
+        assert "q2" in prompt
+        assert "[Conversation Summary]" not in prompt
+
+    def test_summary_prompt_format(self):
+        """Summary prompt includes both summary and recent messages."""
+        from kiro_crew.dashboard.routes.antigravity import _build_summary_prompt
+        messages = [
+            {"role": "user", "content": "msg0"},
+            {"role": "assistant", "content": "resp0"},
+            {"role": "user", "content": "msg1 (new, not in summary)"},
+        ]
+        result = _build_summary_prompt(
+            summary="The conversation covered X.",
+            messages=messages,
+            start_idx=2,  # summary covers msgs 0-1
+        )
+        assert "[Conversation Summary]" in result
+        assert "The conversation covered X." in result
+        assert "[Recent Messages]" in result
+        assert "msg1" in result
+        assert "msg0" not in result  # before start_idx
+
