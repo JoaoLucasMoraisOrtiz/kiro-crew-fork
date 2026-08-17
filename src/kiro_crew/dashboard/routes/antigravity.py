@@ -254,7 +254,12 @@ def _build_catchup_prompt(messages: list[dict], start_idx: int) -> str:
 
 
 def _build_full_prompt(messages: list[dict]) -> str:
-    """Build a full prompt from all messages (first turn or no session)."""
+    """Build a full prompt from all messages (first turn or no session).
+
+    Strips KiroCrew system prompts (which contain agent instructions, memory,
+    etc.) to avoid leaking them into the agy session where they could be
+    re-read by agy's view_file tool via the temp file path.
+    """
     system_parts = []
     dialogue_parts = []
 
@@ -264,6 +269,12 @@ def _build_full_prompt(messages: list[dict]) -> str:
         if not content:
             continue
         if role == "system":
+            # Strip large KiroCrew system injections (>500 chars with typical
+            # agent instruction markers). Keep short system prompts that are
+            # genuinely user-provided (e.g. "You are a helpful assistant").
+            # KiroCrew system prompts contain [AGENT SYSTEM PROMPT] markers.
+            if len(content) > 500 or "[AGENT SYSTEM PROMPT]" in content or "KIROCREW" in content:
+                continue  # skip KiroCrew-injected system prompts
             system_parts.append(content)
         elif role == "user":
             dialogue_parts.append(f"User: {content}")

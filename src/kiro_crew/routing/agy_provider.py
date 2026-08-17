@@ -326,13 +326,12 @@ class AgyProvider:
             stdin=subprocess.DEVNULL,  # never use stdin — agy ignores it on Windows
             env={
                 **os.environ,
-                # Ensure kiro_crew is importable by the MCP server subprocesses
-                # that agy launches from mcp_config.json
                 "PYTHONPATH": str(Path(__file__).resolve().parent.parent.parent),
-                # Pass slot key so mcp_agy_tools routes approvals to the right slot
                 "KIROCREW_AGY_SESSION_SLOT": session_slot,
             },
         )
+        # Note: temp file must stay on disk until agy reads it (lazy read on Windows).
+        # It is cleaned up in the finally block after the process completes.
 
         conv_id: str = conversation_id or ""
         accumulated_text = ""
@@ -391,11 +390,10 @@ class AgyProvider:
             except ProcessLookupError:
                 pass
             await proc.wait()
-            # Clean up the temp prompt file
+            # Clean up temp prompt file after process exits
             try:
-                import os as _os
-                if prompt_arg.startswith("@") and _os.path.exists(prompt_arg[1:]):
-                    _os.unlink(prompt_arg[1:])
+                if prompt_arg.startswith("@") and os.path.exists(prompt_arg[1:]):
+                    os.unlink(prompt_arg[1:])
             except Exception:
                 pass
 
