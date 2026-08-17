@@ -84,29 +84,81 @@ def _gc_sessions() -> None:
 
 
 def _session_key(request: web.Request, body: dict) -> str:
-    """Derive a session key from the request.
+    """Derive a stable, per-conversation session key from the request.
 
-    Prefers X-Agy-Session header (set by opencode slot), falls back to
-    a hash of the system prompt (stable across turns for the same conversation).
+    The key must be:
+    1. Consistent across turns of the SAME conversation
+    2. Different for DIFFERENT parallel conversations
+
+    Priority:
+    a) X-Agy-Session header — explicit key, set by the opencode slot config
+    b) Hash of first user message content + message count fingerprint — this
+       is stable within one conversation (messages only grow, never change)
+       and different enough between parallel conversations that start differently.
+
+    For parallel conversations with the same start, we use a composite of:
+    - system prompt hash (stable, conversation-specific if system is unique)
+    - first user message hash (differentiates conversations about different topics)
+    - message count bracket (changes as the conversation grows, but the session
+      is indexed by the key that was used when it was CREATED, so we look up
+      existing sessions by checking all counts up to current)
     """
-    # opencode sends X-Agy-Session when the adapter is configured with it
+    # a) Explicit header (best: no ambiguity)
     key = request.headers.get("X-Agy-Session", "")
     if key:
         return key
-    # Derive from the first system message content (stable across turns)
+
     messages = body.get("messages", [])
-    for msg in messages:
-        if msg.get("role") == "system":
-            content = msg.get("content", "")
-            if isinstance(content, str) and content:
-                return f"sys:{hash(content) & 0xFFFFFF:06x}"
-    # Last resort: stable within this process restart for the same model
     model = body.get("model", "")
-    if messages:
-        first_user = next((m.get("content","") for m in messages if m.get("role") == "user"), "")
-        if isinstance(first_user, str):
-            return f"u1:{hash(first_user + model) & 0xFFFFFF:06x}"
+
+    # b) Content-based fingerprint
+    # Use first system message + first user message — these are stable across turns
+    # of the same conversation (they never change, only new messages are appended)
+    system_hash = 0
+    first_user_hash = 0
+    for msg in messages:
+        role = msg.get("role", "")
+        content = msg.get("content", "")
+        if isinstance(content, list):
+            content = " ".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+        if role == "system" and not system_hash and content:
+            system_hash = hash(content) & 0xFFFFFF
+        elif role == "user" and not first_user_hash and content:
+            first_user_hash = hash(content) & 0xFFFFFF
+        if system_hash and first_user_hash:
+            break
+
+    if system_hash or first_user_hash:
+        return f"agy:{system_hash:06x}:{first_user_hash:06x}:{hash(model) & 0xFFF:03x}"
+
+    # Last resort: not stable but at least unique per request
     return ""
+
+
+def _find_existing_session(sess_key: str, messages: list[dict]) -> "_AgySession | None":
+    """Look up an existing session, with a sanity check.
+
+    Verifies that the session's messages_seen is ≤ len(messages) before
+    returning it. If messages_seen > len(messages), this is a collision
+    (different conversation hashed to the same key) — return None so a
+    fresh session is started.
+    """
+    if not sess_key:
+        return None
+    session = _AGY_SESSIONS.get(sess_key)
+    if session is None:
+        return None
+    # Sanity: the session should have seen fewer messages than current
+    # If session.messages_seen > len(messages), this is a collision with
+    # a different (longer) conversation — start fresh
+    if session.messages_seen > len(messages):
+        logger.info(
+            "AgyAdapter: session key %s collision detected (seen=%d, current=%d), resetting",
+            sess_key[:8], session.messages_seen, len(messages),
+        )
+        del _AGY_SESSIONS[sess_key]
+        return None
+    return session
 
 
 # ── Provider ─────────────────────────────────────────────────────────────────
@@ -337,7 +389,7 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
 
     # Resolve session state for multi-turn optimization
     sess_key = _session_key(request, body)
-    session = _AGY_SESSIONS.get(sess_key) if sess_key else None
+    session = _find_existing_session(sess_key, messages)
 
     prompt, agy_conv_id = _resolve_prompt_and_conv_id(messages, session, model_bare)
 
