@@ -92,6 +92,27 @@ def _append_routing_label(slot: "ChatSlot", label: str) -> None:
         slot._routing_labels = slot._routing_labels[-20:]  # type: ignore[attr-defined]
 
 
+def record_agy_rate_limit(model_name: str, cooldown_hours: float = 5.0) -> None:
+    """
+    Record that an antigravity/* model returned a quota/rate-limit error.
+
+    Called by chat_runner ONLY when the auto-router chose the model.
+    Manual model selection never calls this — users can always retry
+    a manually chosen model even if it's in cooldown.
+
+    cooldown_hours: 5h matches the Antigravity "Five Hour Limit" quota window.
+    """
+    if not _routing_available:
+        return
+    try:
+        litellm_url, litellm_key = _get_litellm_config()
+        checker = ModelAvailabilityChecker.get_or_create(litellm_url, litellm_key)
+        checker.record_rate_limit(model_name, cooldown_secs=cooldown_hours * 3600)
+        logger.info("AutoRouter: recorded 429 cooldown for %s (%.0fh)", model_name, cooldown_hours)
+    except Exception as e:
+        logger.debug("record_agy_rate_limit failed: %s", e)
+
+
 # ── Model capability scores extraction ───────────────────────────────────────
 
 def _extract_capability_scores(provider: Any) -> dict[str, float]:
@@ -179,8 +200,10 @@ def resolve_auto_model(
         capability_scores = _extract_capability_scores(provider)
 
         # 3. Get availability checker (LiteLLM health + 429 cooldowns)
+        # The checker is used ONLY for auto routing — it excludes models in cooldown
+        # from selection. Manual model selection bypasses this entirely.
         litellm_url, litellm_key = _get_litellm_config()
-        availability = ModelAvailabilityChecker.get_or_create(litellm_url, litellm_key) if litellm_url else None
+        availability = ModelAvailabilityChecker.get_or_create(litellm_url, litellm_key) if litellm_url else ModelAvailabilityChecker.get_or_create()
 
         # 4. Get session history for context promotion
         session_history = _extract_session_routing_labels(slot)

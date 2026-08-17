@@ -402,7 +402,13 @@ _state: TokenStateManager = TokenStateManager(max_concurrent_nonces=MAX_CONCURRE
 # without the exemption the middleware 403s the runtime and every <mcwidget>
 # renders unstyled (Tailwind classes silently ignored, inline styles only).
 # Same exposure class as /assets/: static non-secret files.
-_BYPASS_PREFIXES = ("/assets/", "/static/", "/fonts/", "/vendor/", "/artifact-app/")
+_BYPASS_PREFIXES = (
+    "/assets/", "/static/", "/fonts/", "/vendor/", "/artifact-app/",
+    # Antigravity adapter: machine-to-machine endpoint called by the opencode
+    # ACP backend from the same host. No user auth needed — it is loopback-only
+    # and carries no user secrets beyond what the local Google OAuth token grants.
+    "/antigravity/",
+)
 _BYPASS_EXACT = {
     "/logo.png",
     "/manifest.json",
