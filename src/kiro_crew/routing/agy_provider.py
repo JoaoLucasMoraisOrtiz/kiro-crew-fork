@@ -267,20 +267,14 @@ class AgyProvider:
         conversation_id: Optional[str] = None,
         timeout: float = 120.0,
         dangerously_skip_permissions: bool = True,
+        session_slot: str = "",
     ) -> AsyncIterator[AgyStreamChunk]:
         """
         Stream a prompt through the agy CLI.
 
-        Yields AgyStreamChunk objects as the model generates text.
-        The final chunk has is_final=True and includes usage stats.
-
-        model: bare model ID like "gemini-3.5-flash-low" (without "antigravity/" prefix)
-        conversation_id: pass to continue an existing conversation
-        dangerously_skip_permissions: defaults to True so that agy can call
-          MCP tools (kirocrew-agy-tools) for file operations. The AGENTS.md
-          in the project root instructs agy to use ONLY the KiroCrew MCP tools
-          for all file/shell operations, routing them through the KiroCrew
-          approval system. Without this flag, agy cannot call any MCP tools.
+        session_slot: KiroCrew slot key for this session. Injected as
+          KIROCREW_AGY_SESSION_SLOT env var so the mcp_agy_tools server
+          can route approval requests to the correct dashboard slot.
         """
         if not self.is_available:
             raise RuntimeError(
@@ -335,6 +329,8 @@ class AgyProvider:
                 # Ensure kiro_crew is importable by the MCP server subprocesses
                 # that agy launches from mcp_config.json
                 "PYTHONPATH": str(Path(__file__).resolve().parent.parent.parent),
+                # Pass slot key so mcp_agy_tools routes approvals to the right slot
+                "KIROCREW_AGY_SESSION_SLOT": session_slot,
             },
         )
 
@@ -409,6 +405,7 @@ class AgyProvider:
         model: str,
         conversation_id: Optional[str] = None,
         timeout: float = 120.0,
+        session_slot: str = "",
     ) -> tuple[str, str]:
         """
         Non-streaming convenience method.
@@ -422,6 +419,7 @@ class AgyProvider:
             model=model,
             conversation_id=conversation_id,
             timeout=timeout,
+            session_slot=session_slot,
         ):
             if chunk.error:
                 raise RuntimeError(f"agy error: {chunk.error}")

@@ -564,6 +564,7 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
                 prompt=prompt,
                 model=model_bare,
                 conversation_id=agy_conv_id,
+                session_slot=request.headers.get("X-Agy-Session", ""),
             )
             # Update session (keyed by conversation+model so each agy model has its own session)
             if model_sess_key and new_conv_id:
@@ -608,6 +609,9 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
             prompt=prompt,
             model=model_bare,
             conversation_id=agy_conv_id,
+            # Pass the explicit slot key (from X-Agy-Session header) so mcp_agy_tools
+            # can route approval requests to the correct dashboard slot.
+            session_slot=request.headers.get("X-Agy-Session", ""),
         ):
             if chunk.conversation_id:
                 new_conv_id = chunk.conversation_id
@@ -708,14 +712,19 @@ async def api_agy_tool_approval(request: web.Request) -> web.Response:
     state = request.app.get("state")
     slot = state._slots.get(slot_key) if state else None
 
-    # Auto-approve in yolo/trust mode
+    # Auto-approve in yolo mode (global safety override)
     if state and state.is_yolo_active():
-        logger.info("AgyToolApproval: auto-approved %s (yolo mode)", tool)
+        logger.info("AgyToolApproval: auto-approved %s (yolo/safety-override active)", tool)
         return web.json_response({"approved": True, "reason": "yolo"})
 
-    if slot and getattr(slot, "approval_mode", "") in ("trust", "yolo"):
-        logger.info("AgyToolApproval: auto-approved %s (trust mode)", tool)
+    # Auto-approve in trust mode (slot-level trust)
+    # Check slot._trust (not approval_mode, which is an opencode-side setting)
+    if slot and getattr(slot, "_trust", False):
+        logger.info("AgyToolApproval: auto-approved %s (slot trust active)", tool)
         return web.json_response({"approved": True, "reason": "trust"})
+
+    # For trust_reads: auto-approve read tools (already covered above), deny writes
+    # (read tools return early before reaching here)
 
     # Deny immediately if no valid slot — can't route approval to dashboard
     if not state or not slot:
