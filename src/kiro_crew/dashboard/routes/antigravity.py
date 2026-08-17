@@ -387,14 +387,16 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
             status=503,
         )
 
-    # Resolve session state for multi-turn optimization
+    # Resolve session state for multi-turn optimization.
+    # Key = (conversation_hash, model) so each agy model has its own session.
+    # When switching between two agy models, each retains its own --conversation id.
     sess_key = _session_key(request, body)
-    session = _find_existing_session(sess_key, messages)
+    model_sess_key = f"{sess_key}:{model_bare}" if sess_key else ""
+    session = _find_existing_session(model_sess_key, messages)
 
     prompt, agy_conv_id = _resolve_prompt_and_conv_id(messages, session, model_bare)
 
     if not prompt:
-        # Fallback: send the last user message
         last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
         prompt = _content_str(last_user.get("content", "")) if last_user else ""
     if not prompt:
@@ -402,11 +404,11 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
 
     n_messages = len(messages)
     logger.info(
-        "AgyAdapter: model=%s session=%s conv_id=%s msgs=%d→sending=%s",
-        model_bare, sess_key[:8] if sess_key else "none",
+        "AgyAdapter: model=%s session=%s conv_id=%s msgs=%d→%s",
+        model_bare, model_sess_key[:12] if model_sess_key else "none",
         agy_conv_id[:8] if agy_conv_id else "new",
         n_messages,
-        f"new_session (full)" if agy_conv_id is None else f"continuation (new msgs only)",
+        "continuation" if agy_conv_id else "new_session",
     )
 
     completion_id = f"chatcmpl-agy-{uuid.uuid4().hex[:12]}"
@@ -418,9 +420,9 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
                 model=model_bare,
                 conversation_id=agy_conv_id,
             )
-            # Update session
-            if sess_key and new_conv_id:
-                _AGY_SESSIONS[sess_key] = _AgySession(
+            # Update session (keyed by conversation+model so each agy model has its own session)
+            if model_sess_key and new_conv_id:
+                _AGY_SESSIONS[model_sess_key] = _AgySession(
                     agy_conversation_id=new_conv_id,
                     messages_seen=n_messages,
                     model=model_bare,
@@ -489,8 +491,8 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
                 ))
 
         # Update session state so next turn knows where we left off
-        if sess_key and new_conv_id:
-            _AGY_SESSIONS[sess_key] = _AgySession(
+        if model_sess_key and new_conv_id:
+            _AGY_SESSIONS[model_sess_key] = _AgySession(
                 agy_conversation_id=new_conv_id,
                 messages_seen=n_messages,
                 model=model_bare,

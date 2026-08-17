@@ -349,9 +349,10 @@ class TestCompletionsStreaming:
                         "stream": True,
                     }
                 )
-        # Session should be stored
-        assert "test-session-key" in _AGY_SESSIONS
-        sess = _AGY_SESSIONS["test-session-key"]
+        # Session is stored with model_sess_key = "test-session-key:gemini-3.5-flash-low"
+        expected_key = "test-session-key:gemini-3.5-flash-low"
+        assert expected_key in _AGY_SESSIONS
+        sess = _AGY_SESSIONS[expected_key]
         assert sess.agy_conversation_id == "conv-1"
         assert sess.messages_seen == len(messages)
         assert sess.model == "gemini-3.5-flash-low"
