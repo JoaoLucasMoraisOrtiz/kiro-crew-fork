@@ -121,6 +121,13 @@ ACP_BACKEND_KIRO = ""
 # opencode as ACP backend — speaks protocolVersion 1 (numeric), uses its own
 # LLM providers (LiteLLM/OpenAI-compatible), has its own tool set.
 ACP_BACKEND_OPENCODE = "opencode"
+# Antigravity CLI (agy) as a model provider — NOT a full ACP backend.
+# Only used as a routing label in make_routing_decision and auto_router so
+# the frontend and routing pipeline can reference agy/* models. Actual
+# execution goes through the opencode ACP backend; the agy binary is invoked
+# only when the routing decision specifies an antigravity/* model and the
+# AgyProvider is called directly (outside the normal ACP turn loop).
+ACP_BACKEND_ANTIGRAVITY = "antigravity"
 # Membership gate for the ``acp_backend`` kwarg. An unrecognized value would
 # otherwise fall through every ``_is_<backend>`` check and silently spawn
 # kiro-cli, so provider construction rejects it instead.

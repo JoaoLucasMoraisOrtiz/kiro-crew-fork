@@ -34,7 +34,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp.types import ACP_BACKEND_KIRO, ACP_BACKEND_OPENCODE
+from kiro_crew.acp.types import ACP_BACKEND_KIRO, ACP_BACKEND_OPENCODE, ACP_BACKEND_ANTIGRAVITY
 from kiro_crew.routing.nvidia_router import RouterResult, _STRONG_TASK_TYPES, _WEAK_TASK_TYPES
 
 if TYPE_CHECKING:
@@ -196,13 +196,13 @@ def make_routing_decision(
         c = _CONTEXT_PROMOTE_TO
         context_promoted = True
 
-    # Build an ordered list of opencode models we can actually use.
+    # Build an ordered list of opencode + antigravity models we can actually use.
     # When capability_scores is provided, sort by score descending (most capable first).
     # The helpers best_opencode/cheap_opencode/medium_opencode use this list.
     _scores = capability_scores or {}
 
     if available_models is not None:
-        candidates = [m for m in available_models if m != "auto"]
+        candidates = [m for m in available_models if m != "auto" and m != "auto-safe"]
         # Apply availability filter if checker provided
         if availability is not None:
             try:
@@ -269,14 +269,41 @@ def make_routing_decision(
             context_promoted=context_promoted,
         )
 
+    def best_model(reason_suffix: str = "") -> RoutingDecision:
+        """
+        Pick the cheapest sufficient model across ALL available models
+        (opencode + antigravity), selecting the one with score >= c.
+        Antigravity models use ACP_BACKEND_ANTIGRAVITY; opencode use ACP_BACKEND_OPENCODE.
+        Falls back to best_opencode if no scores or no antigravity models available.
+        """
+        if not _scores or not opencode_models:
+            return best_opencode(reason_suffix)
+        # Sufficient = score >= complexity threshold; cheapest-sufficient among all
+        sufficient = sorted(
+            [m for m in opencode_models if _scores.get(m, _DEFAULT_CAPABILITY_SCORE) >= c],
+            key=lambda m: _scores.get(m, _DEFAULT_CAPABILITY_SCORE),
+        )
+        model = sufficient[0] if sufficient else opencode_models[0]
+        # Determine backend from model prefix
+        backend = ACP_BACKEND_ANTIGRAVITY if model.startswith("antigravity/") else ACP_BACKEND_OPENCODE
+        return RoutingDecision(
+            backend=backend,
+            model=model,
+            reason=f"best_model{reason_suffix}, complexity={c:.3f}",
+            complexity=c, task_type=prompt_task, available_used=opencode_models,
+            context_promoted=context_promoted,
+        )
+
     # ── 1. Background / subagent → always cheapest available ────────────────
     if task_type in ("background", "subagent"):
         return cheap_opencode(f"_{task_type}")
 
-    # ── 2. safe_only: never route to kiro-cli ──────────────────────────────
+    # ── 2. safe_only: never route to kiro-cli — but antigravity is safe ────
     if safe_only:
         if c > medium_t:
-            return medium_opencode("_safe_only")
+            # Use best_model which picks cheapest sufficient from safe models
+            # (antigravity/* all have safe=True, so they qualify here)
+            return best_model("_safe_only")
         return cheap_opencode("_safe_only")
 
     # ── 3. Strong prompt task types → force strongest available ────────────
@@ -289,18 +316,21 @@ def make_routing_decision(
                 complexity=c, task_type=prompt_task,
                 context_promoted=context_promoted,
             )
-        # kiro not available → use best opencode model
-        return best_opencode(f"_strong_task={prompt_task}_kiro_unavailable")
+        # kiro not available → use best model (opencode or antigravity)
+        return best_model(f"_strong_task={prompt_task}_kiro_unavailable")
 
     # ── 4. High complexity → kiro (best quality + MCP tools) ───────────────
     if kiro_available and c >= kiro_t:
         return RoutingDecision(
             backend=ACP_BACKEND_KIRO,
             model=_MODEL_KIRO,
-            reason=f"complexity={c:.3f}>{kiro_t}",
+            reason=f"complexity={c:.3f}>={kiro_t}",
             complexity=c, task_type=prompt_task,
             context_promoted=context_promoted,
         )
+    # kiro not available but high complexity → use best_model
+    if not kiro_available and c >= kiro_t:
+        return best_model("_kiro_unavailable")
 
     # ── 5. Weak task + low complexity → always cheap ───────────────────────
     if prompt_task in _WEAK_TASK_TYPES and c <= medium_t:
