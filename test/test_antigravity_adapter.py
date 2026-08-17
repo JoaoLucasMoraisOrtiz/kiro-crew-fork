@@ -509,7 +509,41 @@ class TestSummarizationLogic:
         # The new message is also included
         assert "Now switch" in prompt
 
-    def test_summary_not_used_same_model(self):
+    def test_summary_used_for_large_catchup_returning_same_model(self):
+        """When returning to same agy model after many non-agy turns, use summary for catchup."""
+        from kiro_crew.dashboard.routes.antigravity import _SUMMARIZE_THRESHOLD_CHARS
+        # Build a large catchup (messages since the agy session last saw things)
+        large_catchup_content = "Very detailed technical discussion. " * 400
+        messages = [
+            {"role": "user", "content": "original first question"},
+            {"role": "assistant", "content": "original first answer"},
+            # ... many turns via non-agy model ...
+            {"role": "user", "content": large_catchup_content},
+            {"role": "assistant", "content": large_catchup_content},
+            {"role": "user", "content": "now back to you flash, what do you think?"},
+        ]
+        session = _AgySession(
+            agy_conversation_id="flash-conv",
+            messages_seen=2,  # saw first 2 msgs, then non-agy took over
+            model="gemini-3.5-flash-low",
+        )
+        summary = "The conversation covered complex routing logic in KiroCrew."
+
+        # Large catchup → use summary instead of raw catchup
+        catchup_raw = _build_catchup_prompt(messages, 2)
+        assert len(catchup_raw) > _SUMMARIZE_THRESHOLD_CHARS  # precondition
+
+        prompt, conv_id = _resolve_prompt_and_conv_id(
+            messages, session, "gemini-3.5-flash-low",  # same model returning
+            cached_summary=summary,
+        )
+        assert conv_id == "flash-conv"  # same session is continued
+        assert "[Conversation Summary]" in prompt
+        assert summary in prompt
+        # The last new message is included in [Recent Messages]
+        assert "now back to you flash" in prompt
+        # The summary is there (proves we used it, not full history from msgs 0-1)
+        assert "routing logic" in prompt
         """Summary is never used when staying on the same model."""
         messages = [
             {"role": "user", "content": "q1"},

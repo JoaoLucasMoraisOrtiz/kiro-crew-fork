@@ -286,9 +286,26 @@ class AgyProvider:
         # Strip the provider prefix if present
         bare_model = model.removeprefix(_MODEL_PREFIX)
 
+        # Write prompt to a temp file and use @file syntax.
+        # This bypasses the Windows argv limit (WinError 206: 32KB max) while
+        # also working correctly on all platforms. stdin ("-") does NOT work on
+        # Windows — agy reads it but treats it as empty prompt.
+        import tempfile
+        tmp_file = tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", delete=False, encoding="utf-8"
+        )
+        try:
+            tmp_file.write(prompt)
+            tmp_file.flush()
+            tmp_file.close()
+            prompt_arg = f"@{tmp_file.name}"
+        except Exception as e:
+            logger.warning("AgyProvider: failed to write temp file, falling back to direct arg: %s", e)
+            prompt_arg = prompt[:32000]  # truncate to Windows argv limit as last resort
+
         argv = [
             self._agy_bin,
-            "--print", "-",           # "-" = read prompt from stdin (avoids WinError 206 on Windows)
+            "--print", prompt_arg,
             "--model", bare_model,
             "--output-format", "stream-json",
             "--print-timeout", f"{int(timeout)}s",
@@ -307,16 +324,8 @@ class AgyProvider:
             *argv,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            stdin=asyncio.subprocess.PIPE,   # prompt via stdin to bypass Windows argv limit
+            stdin=subprocess.DEVNULL,  # never use stdin — agy ignores it on Windows
         )
-
-        # Write prompt to stdin then close it so agy sees EOF
-        try:
-            proc.stdin.write(prompt.encode("utf-8", "replace"))  # type: ignore[union-attr]
-            await proc.stdin.drain()                               # type: ignore[union-attr]
-            proc.stdin.close()                                     # type: ignore[union-attr]
-        except Exception as e:
-            logger.warning("AgyProvider: failed to write stdin: %s", e)
 
         conv_id: str = conversation_id or ""
         accumulated_text = ""
@@ -375,6 +384,13 @@ class AgyProvider:
             except ProcessLookupError:
                 pass
             await proc.wait()
+            # Clean up the temp prompt file
+            try:
+                import os as _os
+                if prompt_arg.startswith("@") and _os.path.exists(prompt_arg[1:]):
+                    _os.unlink(prompt_arg[1:])
+            except Exception:
+                pass
 
     async def run_prompt_simple(
         self,

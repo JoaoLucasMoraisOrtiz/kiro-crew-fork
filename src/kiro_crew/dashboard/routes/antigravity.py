@@ -383,9 +383,15 @@ def _resolve_prompt_and_conv_id(
         if not new_msgs:
             return _build_full_prompt(messages), None
         if len(new_msgs) == 1 and new_msgs[0].get("role") == "user":
+            # Common case: single new user message — always send directly
             prompt = _content_str(new_msgs[0].get("content", ""))
         else:
-            prompt = _build_catchup_prompt(messages, session.messages_seen)
+            catchup = _build_catchup_prompt(messages, session.messages_seen)
+            # Large catchup (e.g. returned after many non-agy turns) → use summary
+            if cached_summary and _estimate_chars(catchup) > _SUMMARIZE_THRESHOLD_CHARS:
+                prompt = _build_summary_prompt(cached_summary, messages, session.messages_seen)
+            else:
+                prompt = catchup
         return prompt, session.agy_conversation_id
 
     # Case 3: model changed — build catch-up or summarized context
@@ -472,30 +478,64 @@ async def api_antigravity_completions(request: web.Request) -> web.StreamRespons
     model_sess_key = f"{sess_key}:{model_bare}" if sess_key else ""
     session = _find_existing_session(model_sess_key, messages)
 
-    # Summarization: if model changed AND the conversation is long,
-    # generate a summary using the CURRENT agy session before switching.
-    # This replaces the expensive full-history re-send with a compact summary.
+    # Summarization: activate whenever the new agy session would receive a large prompt.
+    # This covers:
+    #   1. Switching to a DIFFERENT agy model (second model would get full history)
+    #   2. Returning to the SAME agy model (catchup msgs from other providers)
+    #   3. First time using agy after a long non-agy session
+    #
+    # Who generates the summary:
+    #   a) If there's an EXISTING agy session (same or different model), that session
+    #      has full context → ask it to summarize. Cost: ~1 short turn.
+    #   b) If no agy session exists yet (first use of agy), we can't generate a summary
+    #      for free — we send the full history. This is unavoidable for the first turn.
+    #
+    # The summary is stored per-conversation-key (not per model) so ANY model
+    # that needs it can reuse it.
+
     cached_summary = ""
-    if (
-        session is not None
-        and session.agy_conversation_id
-        and session.model != model_bare          # model is changing
-        and not session.summary                  # summary not already cached
-        and _estimate_chars(_build_full_prompt(messages)) > _SUMMARIZE_THRESHOLD_CHARS
-    ):
-        logger.info(
-            "AgyAdapter: model switch detected (from %s to %s), generating summary...",
-            session.model, model_bare,
-        )
-        summary = await _generate_summary_via_agy(session, provider, messages)
-        if summary:
-            # Cache the summary on the OLD session for future switches back
-            session.summary = summary
-            cached_summary = summary
-            logger.info("AgyAdapter: summary generated (%d chars)", len(summary))
-    elif session is not None and session.summary:
-        # Use previously cached summary if available
-        cached_summary = session.summary
+
+    # Find any existing agy session for this conversation (any model)
+    # to use as the summary generator
+    existing_agy_session: _AgySession | None = None
+    if sess_key:
+        # Look through all sessions with this conversation prefix
+        for key, s in list(_AGY_SESSIONS.items()):
+            if key.startswith(sess_key + ":") and s.agy_conversation_id:
+                if existing_agy_session is None or s.messages_seen > existing_agy_session.messages_seen:
+                    existing_agy_session = s  # pick the one that saw the most
+
+    # Check if the incoming session needs a lot of context
+    current_session_for_model = session  # session for current model (may be None)
+    needs_summary = False
+
+    if current_session_for_model is None or not current_session_for_model.agy_conversation_id:
+        # New agy session: will receive a large prompt if history is long
+        full_prompt_estimate = _build_full_prompt(messages)
+        needs_summary = _estimate_chars(full_prompt_estimate) > _SUMMARIZE_THRESHOLD_CHARS
+    else:
+        # Returning to an existing agy session: catchup might be large
+        catchup_estimate = _build_catchup_prompt(messages, current_session_for_model.messages_seen)
+        needs_summary = _estimate_chars(catchup_estimate) > _SUMMARIZE_THRESHOLD_CHARS
+
+    if needs_summary:
+        # Use cached summary if available (from any previous session for this conversation)
+        for key, s in _AGY_SESSIONS.items():
+            if key.startswith(sess_key + ":") and s.summary:
+                cached_summary = s.summary
+                break
+
+        # Generate fresh summary if no cache and we have an agy session to ask
+        if not cached_summary and existing_agy_session is not None:
+            logger.info(
+                "AgyAdapter: generating summary via %s session (msgs_seen=%d, total=%d)",
+                existing_agy_session.model, existing_agy_session.messages_seen, len(messages),
+            )
+            summary = await _generate_summary_via_agy(existing_agy_session, provider, messages)
+            if summary:
+                existing_agy_session.summary = summary
+                cached_summary = summary
+                logger.info("AgyAdapter: summary cached (%d chars)", len(summary))
 
     prompt, agy_conv_id = _resolve_prompt_and_conv_id(
         messages, session, model_bare, cached_summary=cached_summary
