@@ -4073,7 +4073,12 @@ async def _run_chat(
                 _provider = getattr(state, "provider", None) or getattr(state.sessions, "_provider", None)
                 _kiro_ok = getattr(state.sessions, "_kiro_available", True)
                 _safe = getattr(slot, "_safe_only", False)
-                _routed_backend, _routed_model = resolve_auto_model(
+                # Run in a thread: resolve_auto_model loads sentence_transformers
+                # (SBERT encoder) on the first call, which is a slow blocking
+                # import (~1-5s).  Doing it on the event loop stalls every other
+                # session and triggers the loop-watchdog (25s timeout).
+                _routed_backend, _routed_model = await asyncio.to_thread(
+                    resolve_auto_model,
                     slot=slot,
                     message=message,
                     provider=_provider,
@@ -6233,6 +6238,27 @@ async def _run_chat(
                 # and never raises — an unresolved auto turn stays "" and the
                 # footer omits the field rather than guessing.
                 _turn_model = read_effective_model(client)
+                # For the opencode backend: when the model is "auto" or
+                # unresolved, query the opencode HTTP server for the real
+                # modelID the backend resolved (e.g. "anthropic/claude-sonnet-4-5").
+                # client is an LLMProvider wrapper; the AcpSessionHandle with
+                # fetch_opencode_model lives deeper in the wrapper chain
+                # (provider._client._handle). Walk the chain to find it.
+                if not _turn_model or _turn_model.strip().lower() in ("auto", "auto-sfe"):
+                    _fetched = ""
+                    try:
+                        from kiro_crew.dashboard.handlers.usage import _wrapper_chain
+                        for _node in _wrapper_chain(client):
+                            if hasattr(_node, "fetch_opencode_model"):
+                                _fetched = await _node.fetch_opencode_model()
+                                break
+                    except Exception:
+                        pass
+                    if _fetched:
+                        _turn_model = _fetched
+                    elif not _turn_model and slot.model:
+                        # Last resort: at least show what was requested
+                        _turn_model = slot.model
                 if _u.input_tokens or _u.output_tokens or _u.credits:
                     try:
                         _provider_name = cfg.agent.provider  # type: ignore[possibly-undefined]

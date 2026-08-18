@@ -957,6 +957,7 @@ class _ChatSlot:
         "_wait_last_ping",
         "_wait_contested",
         "_question_pending",
+        "_routing_labels",
     )
 
     def __init__(
@@ -1380,6 +1381,7 @@ class _ChatSlot:
         # "the agent is done and asked you something", and which entries a user
         # message may retire.
         self._question_pending: dict[str, dict] = {}
+        self._routing_labels: list[str] = []
 
     @property
     def _dirty(self) -> bool:

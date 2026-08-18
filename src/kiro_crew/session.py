@@ -1209,6 +1209,13 @@ class SessionManager:
                     runtime = AcpRuntime(
                         agent="kirocrew-lite",
                         sandbox_mode=getattr(self._cfg.agent, "sandbox", "auto"),
+                        # Mirror the main session's acp_backend (e.g. "opencode")
+                        # so the background runtime speaks the same protocol
+                        # version.  Without this, a kiro-default protocolVersion
+                        # string is sent to a backend expecting a numeric 1,
+                        # producing "Invalid input: expected number, received
+                        # string" on every auto-title / suggestion turn.
+                        acp_backend=getattr(self._cfg.agent, "acp_backend", "") or "",
                         # kirocrew-lite's config is written by Kiro Crew itself
                         # with an empty mcpServers map, so no MCP server can
                         # ever report on this runtime. Opting out keeps hot

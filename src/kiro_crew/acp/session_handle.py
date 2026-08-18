@@ -316,6 +316,15 @@ class AcpRuntimeProtocol(Protocol):
         """
         ...
 
+    @property
+    def opencode_server_url(self) -> str | None:
+        """Base URL of the opencode HTTP server (e.g. ``http://127.0.0.1:4321``).
+
+        Only populated when ``acp_backend == ACP_BACKEND_OPENCODE`` and after
+        ``spawn()`` has run.  ``None`` for all other backends.
+        """
+        ...
+
     async def send_request(self, method: str, params: dict[str, Any]) -> int:
         ...
 
@@ -1231,6 +1240,59 @@ class AcpSessionHandle:
             # circular import: chat_persistence -> dashboard -> session -> acp
             from kiro_crew.dashboard.chat_persistence import update_reasoning_effort_values
             update_reasoning_effort_values(levels)
+
+    async def fetch_opencode_model(self, timeout: float = 3.0) -> str:
+        """Query the opencode HTTP server for the real model used in the last turn.
+
+        When the session model is ``auto`` or ``auto-sfe``, opencode resolves to
+        a concrete model (e.g. ``anthropic/claude-sonnet-4-5``) internally but
+        does not report it back over ACP.  The opencode HTTP server exposes the
+        resolved model via ``GET /session/:id/message``, where each
+        ``AssistantMessage`` carries ``modelID`` and ``providerID``.
+
+        Returns the ``providerID/modelID`` string (e.g.
+        ``"anthropic/claude-sonnet-4-5"``) of the most-recent assistant message,
+        or ``""`` on any error (server unreachable, no assistant message, etc.).
+        Never raises.
+        """
+        try:
+            server_url = self._runtime.opencode_server_url
+            if not server_url:
+                logger.debug("fetch_opencode_model: no server_url (not opencode backend)")
+                return ""
+            import urllib.request
+            import urllib.error
+            url = f"{server_url}/session/{self._session_id}/message"
+            logger.debug("fetch_opencode_model: querying %s", url)
+            req = urllib.request.Request(url, method="GET")
+            req.add_header("Accept", "application/json")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                import json as _json
+                data = _json.loads(resp.read())
+            logger.debug("fetch_opencode_model: got %d items", len(data) if isinstance(data, list) else -1)
+            # data is a list of {info: Message, parts: Part[]}
+            # Walk in reverse to find the last AssistantMessage
+            if not isinstance(data, list):
+                logger.debug("fetch_opencode_model: response is not a list: %r", type(data))
+                return ""
+            for item in reversed(data):
+                info = item.get("info") if isinstance(item, dict) else None
+                if not isinstance(info, dict):
+                    continue
+                logger.debug("fetch_opencode_model: message role=%r modelID=%r providerID=%r",
+                             info.get("role"), info.get("modelID"), info.get("providerID"))
+                if info.get("role") != "assistant":
+                    continue
+                model_id = info.get("modelID", "")
+                provider_id = info.get("providerID", "")
+                if model_id and provider_id:
+                    return f"{provider_id}/{model_id}"
+                if model_id:
+                    return model_id
+        except Exception:
+            logger.debug("fetch_opencode_model failed for session %s", self._session_id,
+                         exc_info=True)
+        return ""
 
     # NOTE: resume is done via AcpRuntime.load_session() (issues session/load
     # DIRECTLY under the transcript's own sid). The old per-handle load() is

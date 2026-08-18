@@ -607,6 +607,9 @@ class AcpRuntime:
         # called exactly once, in spawn(), and never re-entered.
         self._dropped_frames: dict[tuple[str, str], int] = {}
         self._dropped_frames_flushed_at: float = 0.0
+        # HTTP server port for the opencode backend (populated in _resolve_spawn_argv
+        # when acp_backend == ACP_BACKEND_OPENCODE). None for other backends.
+        self._opencode_server_port: int | None = None
 
     @property
     def pid(self) -> int | None:
@@ -622,6 +625,20 @@ class AcpRuntime:
         provider.
         """
         return self._acp_backend
+
+    @property
+    def opencode_server_url(self) -> str | None:
+        """Base URL of the opencode HTTP server when the backend is opencode.
+
+        Returns ``None`` when the backend is not opencode or the port has not
+        been allocated yet (i.e. before ``spawn()`` has run). Callers use this
+        to query ``GET /session/:id/message`` after a turn in order to retrieve
+        the ``modelID`` the opencode backend actually resolved when the session
+        model is ``auto``.
+        """
+        if self._opencode_server_port is None:
+            return None
+        return f"http://127.0.0.1:{self._opencode_server_port}"
 
     @property
     def supports_image_prompt(self) -> bool:
@@ -748,7 +765,13 @@ class AcpRuntime:
             if not kiro_bin:
                 raise AcpRuntimeError("opencode launcher not found (set KIROCREW_KIRO_BIN)")
             # opencode's ACP mode is invoked with just 'acp' subcommand.
-            return [kiro_bin, "acp"]
+            # We also pass --port so the HTTP server listens on a known port,
+            # allowing us to query modelID after each turn via GET /session/:id/message.
+            import socket as _socket
+            with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as _s:
+                _s.bind(("127.0.0.1", 0))
+                self._opencode_server_port: int | None = _s.getsockname()[1]
+            return [kiro_bin, "acp", "--port", str(self._opencode_server_port)]
 
         kiro_bin = await _resolve_kiro_bin_for_spawn()
         if not kiro_bin:
