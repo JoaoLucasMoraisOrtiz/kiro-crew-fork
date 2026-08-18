@@ -138,3 +138,8 @@ SESSION_SUMMARY.md
 
 # Internal migration worklog — deliberately untracked (contains pre-scrub notes)
 MOCHI_MIGRATION.md
+
+# Large model files
+src/kiro_crew/routing/svm_router.pkl
+*.pkl
+
