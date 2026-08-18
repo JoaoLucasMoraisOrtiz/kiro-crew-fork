@@ -28,7 +28,7 @@ if "%~1"=="whoami" (
 
 REM Handle acp (the actual ACP server mode)
 if "%~1"=="acp" (
-    bun run --cwd "%OPENCODE_ROOT%\packages\opencode" --conditions=browser src/index.ts acp
+    bun run --cwd "%OPENCODE_ROOT%\packages\opencode" --conditions=browser src/index.ts acp %2 %3 %4 %5 %6 %7 %8 %9
     exit /b %ERRORLEVEL%
 )
 
