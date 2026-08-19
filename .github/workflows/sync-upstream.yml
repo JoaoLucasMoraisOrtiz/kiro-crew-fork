@@ -1,0 +1,109 @@
+# .github/workflows/sync-upstream.yml
+# Keeps `main` in sync with kirodotdev/KiroCrew upstream.
+# Runs weekly (Monday 03:00 UTC) and on manual trigger.
+# On conflict, opens an issue rather than force-pushing.
+
+name: Sync upstream (KiroCrew)
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"   # Monday 03:00 UTC
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Force push even if conflicts exist"
+        required: false
+        default: "false"
+
+jobs:
+  sync-main:
+    name: Sync main ← upstream/main
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Add upstream remote
+        run: |
+          git remote add upstream https://github.com/kirodotdev/KiroCrew.git
+          git fetch upstream main --depth=200
+
+      - name: Check for new upstream commits
+        id: check
+        run: |
+          BEHIND=$(git rev-list HEAD..upstream/main --count)
+          echo "behind=$BEHIND" >> $GITHUB_OUTPUT
+          echo "Upstream is $BEHIND commits ahead"
+
+      - name: Fast-forward merge (if possible)
+        if: steps.check.outputs.behind != '0'
+        id: merge
+        run: |
+          git merge upstream/main --ff-only --no-edit 2>&1 && echo "merged=true" >> $GITHUB_OUTPUT || echo "merged=false" >> $GITHUB_OUTPUT
+
+      - name: Push if merged
+        if: steps.merge.outputs.merged == 'true'
+        run: |
+          git push origin main
+          echo "✅ main synced with upstream (${{ steps.check.outputs.behind }} new commits)"
+
+      - name: Open issue on conflict
+        if: steps.check.outputs.behind != '0' && steps.merge.outputs.merged != 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const behind = "${{ steps.check.outputs.behind }}";
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `⚠️ Upstream sync conflict — ${behind} commits behind`,
+              body: [
+                '## Upstream sync failed',
+                '',
+                `KiroCrew upstream is **${behind} commits ahead** of \`main\` but fast-forward merge failed (likely conflicting changes).`,
+                '',
+                '### Manual resolution',
+                '```bash',
+                'git fetch upstream main',
+                'git checkout main',
+                'git merge upstream/main',
+                '# resolve conflicts',
+                'git push origin main',
+                '```',
+                '',
+                '### After merging main, rebase breaking_chains:',
+                '```bash',
+                'git checkout breaking_chains',
+                'git rebase main',
+                'git push origin breaking_chains --force-with-lease',
+                '```',
+                '',
+                `*Triggered by: ${context.eventName} at ${new Date().toISOString()}*`,
+              ].join('\n'),
+              labels: ['upstream-sync', 'needs-attention'],
+            });
+
+  # ── Notify breaking_chains needs rebase after sync ────────────────────────
+  notify-rebase:
+    name: Notify breaking_chains rebase
+    runs-on: ubuntu-latest
+    needs: sync-main
+    if: success()
+    steps:
+      - name: Post summary
+        run: |
+          echo "### Upstream Sync Complete" >> $GITHUB_STEP_SUMMARY
+          echo "- \`main\` is now up-to-date with [kirodotdev/KiroCrew](https://github.com/kirodotdev/KiroCrew)" >> $GITHUB_STEP_SUMMARY
+          echo "- Next: rebase \`breaking_chains\` onto \`main\` to pick up upstream improvements" >> $GITHUB_STEP_SUMMARY

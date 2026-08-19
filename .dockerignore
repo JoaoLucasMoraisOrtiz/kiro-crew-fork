@@ -1,11 +1,34 @@
-# Build context allowlist (inverted): the image consumes ONLY the CI-built
-# wheel + the docker/ scripts. Everything else is excluded so the context
-# stays tiny (a full checkout is ~1GB with node_modules) and no stray source
-# or secrets can leak into layers.
-*
-!dist
-dist/*
-!dist/*.whl
-!docker
-docker/*
-!docker/entrypoint.sh
+# .dockerignore — keep Docker build context lean
+.git/
+.venv*/
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Large files that should not be in the image
+src/kiro_crew/routing/svm_router.pkl
+*.pkl
+*.bin
+models/
+
+# Dev/test files
+test/
+broker/tests/
+*.test.py
+.kiro/
+*.local
+
+# Old asset backups
+*-old.*
+*-old/
+
+# CI/CD artifacts
+*.log
+crash-dumps/
