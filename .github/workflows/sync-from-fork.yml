@@ -1,0 +1,107 @@
+# .github/workflows/sync-from-fork.yml
+# Keeps bambu-code/breaking_chains in sync with the public fork's breaking_chains.
+# The public fork (kiro-crew-fork) acts as the integration layer between
+# upstream KiroCrew and our private developments.
+#
+# Flow:
+#   kirodotdev/KiroCrew (upstream)
+#       ↓  weekly (sync-upstream.yml in fork)
+#   kiro-crew-fork/main
+#       ↓  manual rebase by team
+#   kiro-crew-fork/breaking_chains  ←── this workflow syncs from here
+#       ↓
+#   bambu-code/breaking_chains
+#       ↓  PR
+#   bambu-code/dev
+#       ↓  PR + tag
+#   bambu-code/stable
+
+name: Sync from fork (kiro-crew-fork)
+
+on:
+  schedule:
+    - cron: "30 3 * * 1"   # Monday 03:30 UTC (30min after upstream sync)
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch to sync from kiro-crew-fork (default: breaking_chains)"
+        required: false
+        default: "breaking_chains"
+
+jobs:
+  sync-breaking-chains:
+    name: Sync breaking_chains ← kiro-crew-fork
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: breaking_chains
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Add fork remote
+        run: |
+          git remote add fork https://github.com/JoaoLucasMoraisOrtiz/kiro-crew-fork.git
+          REF="${{ github.event.inputs.ref || 'breaking_chains' }}"
+          git fetch fork "${REF}" --depth=100
+          echo "Fetched fork/${REF}"
+
+      - name: Check for new commits
+        id: check
+        run: |
+          REF="${{ github.event.inputs.ref || 'breaking_chains' }}"
+          BEHIND=$(git rev-list HEAD..fork/${REF} --count)
+          echo "behind=$BEHIND" >> $GITHUB_OUTPUT
+          echo "Fork is $BEHIND commits ahead of local breaking_chains"
+
+      - name: Fast-forward if possible
+        if: steps.check.outputs.behind != '0'
+        id: merge
+        run: |
+          REF="${{ github.event.inputs.ref || 'breaking_chains' }}"
+          git merge fork/${REF} --ff-only --no-edit 2>&1 \
+            && echo "merged=true" >> $GITHUB_OUTPUT \
+            || echo "merged=false" >> $GITHUB_OUTPUT
+
+      - name: Push if merged
+        if: steps.merge.outputs.merged == 'true'
+        run: |
+          git push origin breaking_chains
+          echo "✅ breaking_chains synced from fork (${{ steps.check.outputs.behind }} commits)"
+
+      - name: Open issue on conflict
+        if: steps.check.outputs.behind != '0' && steps.merge.outputs.merged != 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const behind = "${{ steps.check.outputs.behind }}";
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `⚠️ Fork sync conflict — ${behind} commits behind kiro-crew-fork`,
+              body: [
+                '## Fork sync failed',
+                '',
+                `**kiro-crew-fork/breaking_chains** is **${behind} commits ahead** but fast-forward failed.`,
+                '',
+                '### Manual resolution',
+                '```bash',
+                'git remote add fork https://github.com/JoaoLucasMoraisOrtiz/kiro-crew-fork.git',
+                'git fetch fork breaking_chains',
+                'git checkout breaking_chains',
+                'git merge fork/breaking_chains',
+                '# resolve conflicts',
+                'git push origin breaking_chains',
+                '```',
+              ].join('\n'),
+              labels: ['sync-conflict', 'needs-attention'],
+            });
