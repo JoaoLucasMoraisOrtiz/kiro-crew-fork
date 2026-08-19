@@ -124,14 +124,15 @@ describe('safe field integration: /api/models → ModelInfo → filter', () => {
     expect(names).toContain('litellm/gemma-4-31b')
     expect(names).not.toContain('opencode/big-pickle')
     expect(names).not.toContain('opencode/deepseek-v4-flash-free')
-    // 3 total: auto + 2 litellm
-    expect(filtered).toHaveLength(3)
+    // 4 total: auto + auto-safe (synthetic) + 2 litellm safe models
+    expect(filtered).toHaveLength(4)
   })
 
-  it('full pipeline: safeOnly=false returns all 5 models (including auto)', () => {
+  it('full pipeline: safeOnly=false returns all 6 models (auto + auto-safe synthetic + 4 real)', () => {
     const ordered = withAutoFirst(modelInfos as any) as typeof modelInfos
     const filtered = applySafeFilter(ordered, false)
-    expect(filtered).toHaveLength(5)
+    // 6 = auto + auto-safe (synthetic, added by withAutoFirst) + 4 real models
+    expect(filtered).toHaveLength(6)
   })
 
   it('safe filter degrades gracefully: if all models lack safe, returns full list', () => {

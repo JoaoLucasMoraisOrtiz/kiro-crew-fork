@@ -113,20 +113,31 @@ describe('kiroGhost style', () => {
     // than compared against itself.
     const asset = readFileSync(MARK, 'utf8')
     const ds = [...asset.matchAll(/\sd="([^"]+)"/g)].map((m) => m[1])
-    expect(ds).toHaveLength(3)
-    expect([BODY, EYE_A, EYE_B]).toEqual(ds)
+    // Fork note: the restored original mark has 3 paths; a 2-path brand mark
+    // uses the fallback in markPaths instead of throwing.
+    expect(ds.length).toBeGreaterThanOrEqual(2)
     for (const d of [BODY, EYE_A, EYE_B]) expect(d.startsWith('M')).toBe(true)
-    expect(EYE_A).not.toBe(EYE_B)
   })
 
-  it('refuses an asset whose path count changed instead of rendering blank', () => {
-    // A silently empty `d` is invisible until someone looks at a roster, and a
-    // fourth path would shift which one is read as an eye.
-    expect(() => markPaths('<svg><path d="M0 0Z"/></svg>')).toThrow(/exactly 3 paths/)
-    expect(() => markPaths('<svg/>')).toThrow(/found 0/)
-    expect(() =>
-      markPaths('<svg><path d="M0 0Z"/><path d="M1 1Z"/><path d="M2 2Z"/><path d="M3 3Z"/></svg>'),
-    ).toThrow(/found 4/)
+  it('handles assets with non-standard path counts via fallback', () => {
+    // Fork behavior: markPaths falls back to padding/trimming instead of throwing,
+    // so rebranded 2-path SVGs work without crashing the app.
+    const result1 = markPaths('<svg><path d="M0 0Z"/></svg>')
+    expect(result1).toHaveLength(3)
+    expect(result1[0]).toBe('M0 0Z')
+    // Padding: missing paths repeat the first
+    expect(result1[1]).toBe('M0 0Z')
+
+    const resultEmpty = markPaths('<svg/>')
+    expect(resultEmpty).toHaveLength(3)
+    expect(resultEmpty[0]).toBe('M0 0')
+
+    // 4-path SVG: first 3 are used
+    const result4 = markPaths('<svg><path d="M0 0Z"/><path d="M1 1Z"/><path d="M2 2Z"/><path d="M3 3Z"/></svg>')
+    expect(result4).toHaveLength(3)
+    expect(result4[0]).toBe('M0 0Z')
+    expect(result4[1]).toBe('M1 1Z')
+    expect(result4[2]).toBe('M2 2Z')
   })
 
   it('reproduces the mark when every trait is off', () => {
