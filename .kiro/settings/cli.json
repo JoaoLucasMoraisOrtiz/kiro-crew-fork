@@ -1,5 +1,17 @@
 {
   "toolSearch.enabled": true,
   "toolSearch.minPct": 0,
-  "toolSearch.minTokens": 0
+  "toolSearch.minTokens": 0,
+  "chat.modelDefaults": {
+    "claude-sonnet-4.6": {
+      "output_config": {
+        "effort": "max"
+      }
+    },
+    "claude-opus-4.5": {
+      "output_config": {
+        "effort": "max"
+      }
+    }
+  }
 }

@@ -67,15 +67,16 @@ def _request_approval(action: str, description: str, details: str) -> bool:
     Returns True if approved, False if denied or gateway unavailable.
     In fallback mode (no gateway), returns False (deny by default).
     """
-    if not _SESSION_SLOT:
-        # No session slot — cannot route approval to dashboard.
+    slot = _SESSION_SLOT or _discover_active_slot()
+    if not slot:
+        # No slot available — cannot route approval to dashboard.
         # Deny by default (safe).
         logger.warning("mcp_agy_tools: no session slot, denying %s", action)
         return False
 
     try:
         payload = json.dumps({
-            "slot": _SESSION_SLOT,
+            "slot": slot,
             "tool": action,
             "description": description,
             "details": details,
@@ -94,6 +95,48 @@ def _request_approval(action: str, description: str, details: str) -> bool:
         logger.warning("mcp_agy_tools: approval request failed: %s", e)
         # If gateway is unreachable, deny by default
         return False
+
+
+def _get_local_token() -> str:
+    """Read the local gateway auth token from KIROCREW_HOME."""
+    home = os.environ.get("KIROCREW_HOME", os.path.expanduser("~/.kiro/crew"))
+    secret_file = os.path.join(home, ".local_secret")
+    try:
+        with open(secret_file, "r") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def _discover_active_slot() -> str:
+    """
+    Auto-discover the currently running slot from the KiroCrew gateway.
+    Uses the local secret for auth since this runs as a local subprocess.
+    """
+    token = _get_local_token()
+    if not token:
+        return ""
+    try:
+        req = urllib.request.Request(
+            f"{_GATEWAY_URL}/api/chat/slots",
+            method="GET",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        with urllib.request.urlopen(req, timeout=3) as r:
+            data = json.loads(r.read())
+        slots = data if isinstance(data, list) else data.get("slots", [])
+        if not slots:
+            return ""
+        # Prefer: running slot with antigravity model > any running slot > first slot
+        running = [s for s in slots if s.get("running")]
+        if running:
+            agy = [s for s in running if "antigravity" in (s.get("model") or "")]
+            return (agy or running)[0].get("key", "")
+        # Fallback: most recently active (first in list, typically sorted by recency)
+        return slots[0].get("key", "")
+    except Exception as e:
+        logger.debug("mcp_agy_tools: slot discovery failed: %s", e)
+        return ""
 
 # ── Tool implementations ──────────────────────────────────────────────────────
 

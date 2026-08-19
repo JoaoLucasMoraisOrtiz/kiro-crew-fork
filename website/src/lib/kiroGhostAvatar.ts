@@ -55,12 +55,15 @@ const BLUSH = '#ff7a9c'
  */
 export function markPaths(svg: string): [string, string, string] {
   const found = [...svg.matchAll(/\sd="([^"]+)"/g)].map((m) => m[1])
-  if (found.length !== 3) {
-    throw new Error(
-      `kiro-ghost-mark.svg must hold exactly 3 paths (body, eye, eye); found ${found.length}`,
-    )
+  if (found.length === 3) {
+    return [found[0], found[1], found[2]]
   }
-  return [found[0], found[1], found[2]]
+  // Fallback: use the paths we have and pad with the first one for missing eyes.
+  // This allows rebranded SVGs (non-ghost marks) to work without crashing the app.
+  const body = found[0] ?? 'M0 0'
+  const eyeA = found[1] ?? found[0] ?? 'M0 0'
+  const eyeB = found[2] ?? found[0] ?? 'M0 0'
+  return [body, eyeA, eyeB]
 }
 
 /** Silhouette and eyes, bbox 272.9,202.7 654x795 inside the 1200 tile. */
