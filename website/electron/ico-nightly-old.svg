@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 580" width="100%" height="100%">
+
+  <!-- Variante NIGHTLY: mesma geometria, traço em azul-índigo noturno -->
+  <!-- Fundo -->
+  <!-- <rect width="100%" height="100%" fill="#1e1e1e"/> -->
+
+  <g
+    fill="none"
+    stroke="#6366F1"
+    stroke-width="32"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  >
+
+    <!-- Barra vertical esquerda -->
+    <line
+      x1="65"
+      y1="200"
+      x2="65"
+      y2="365"
+    />
+
+    <!-- Corpo principal do B -->
+    <path d="
+      M 155 440
+      L 155 100
+
+      A 30 30 0 0 1 185 70
+      L 330 70
+
+      C 390 70 425 110 425 175
+      C 425 230 390 265 355 280
+
+      C 405 295 445 340 445 410
+      C 445 480 395 520 330 520
+
+      L 275 520
+    "/>
+
+    <!--
+      CHEVRON INTEGRADO À PARTE INFERIOR
+
+      Começa na base,
+      sobe para a direita até o vértice,
+      depois sobe para a esquerda.
+    -->
+    <path d="
+      M 275 520
+      L 355 440
+      L 285 370
+    "/>
+
+  </g>
+</svg>
